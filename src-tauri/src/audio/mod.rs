@@ -113,7 +113,7 @@ pub fn parse_pw_dump(json_str: &str, excluded_apps: &[String]) -> Vec<AudioAppSt
         });
     }
 
-    streams.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    streams.sort_by_key(|a| a.name.to_lowercase());
     streams
 }
 

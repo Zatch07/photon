@@ -98,7 +98,7 @@ pub async fn ensure_sunshine_creds(
         .sidecar("sunshine")
         .map_err(|e| AppError::Internal(format!("Sunshine sidecar not configured: {e}")))?
         .args([
-            &conf_path.to_string_lossy().to_string(),
+            conf_path.to_string_lossy().as_ref(),
             "--creds",
             &creds.username,
             &creds.password,
