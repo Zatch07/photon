@@ -64,6 +64,7 @@ pub fn render_sunshine_config(
     apps_file: &Path,
 ) -> String {
     let mut lines = vec![
+        "sunshine_name = Photon".to_owned(),
         "bind_address = 127.0.0.1".to_owned(),
         "upnp = disabled".to_owned(),
         format!("controller = {}", bool_flag(permissions.gamepad)),

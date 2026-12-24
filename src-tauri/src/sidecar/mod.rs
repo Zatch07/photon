@@ -141,7 +141,15 @@ impl SidecarManager {
         if let Ok(mut guard) = self.sunshine_child.lock() {
             *guard = Some(proc);
         }
-        tracing::info!(pid, "Started Sunshine bound to 127.0.0.1");
+        tracing::info!(pid, "Started Sunshine bound to 127.0.0.1; waiting for port 47989");
+
+        // Block reply until Sunshine actually accepts connections on 127.0.0.1:47989
+        // so the Client's moonlight pair never races a 25-30s NVENC cold boot.
+        if let Err(err) = wait_for_sunshine_ready(Duration::from_secs(45)).await {
+            tracing::warn!(%err, "Sunshine readiness check timed out");
+        } else {
+            tracing::info!("Sunshine is ready and accepting connections on 127.0.0.1:47989");
+        }
 
         let pin = sunshine::generate_pairing_pin();
         let pin_for_task = pin.clone();
@@ -294,6 +302,20 @@ impl SidecarManager {
         self.stop_sunshine();
         self.stop_moonlight();
     }
+}
+
+async fn wait_for_sunshine_ready(timeout: Duration) -> AppResult<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 47989));
+    while tokio::time::Instant::now() < deadline {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    Err(AppError::Internal(
+        "Sunshine did not open 127.0.0.1:47989 within timeout".into(),
+    ))
 }
 
 fn has_real_bundled_sidecar(base_name: &str) -> bool {

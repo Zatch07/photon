@@ -30,8 +30,8 @@ pub const EVENT_FRIEND_ACCEPTED: &str = "photon://friend-accepted";
 pub const EVENT_SESSION_REQUEST: &str = "photon://session-request";
 
 const CONTROL_CALL_TIMEOUT: Duration = Duration::from_secs(8);
-/// Allow the Host user up to 60 seconds to accept/decline an incoming request modal.
-const SESSION_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Allow the Host user to approve the modal + Sunshine cold encoder boot before timing out.
+const SESSION_APPROVAL_TIMEOUT: Duration = Duration::from_secs(110);
 const CLOSE_CODE_UNAUTHORIZED: u32 = 403;
 
 /// Handles incoming `/stream-app/control/1` connections over iroh.
@@ -493,7 +493,7 @@ pub async fn send_session_request(
         endpoint,
         target_endpoint_id,
         &msg,
-        SESSION_APPROVAL_TIMEOUT + Duration::from_secs(5),
+        SESSION_APPROVAL_TIMEOUT + Duration::from_secs(10),
     )
     .await?
     {
