@@ -41,4 +41,5 @@ export const api = {
   sendSessionRequest: (endpointId) => invoke("send_session_request", { endpointId }),
   respondSessionRequest: (sessionId, accepted, permissions) =>
     invoke("respond_session_request", { sessionId, accepted, permissions }),
+  stopSession: () => invoke("stop_session"),
 };

@@ -20,6 +20,7 @@ tauri-plugin-notification = "2"
 
 # P2P QUIC networking (verified against ../iroh v1.7.0)
 iroh = "1.7.0"
+bytes = "1"
 tokio = { version = "1", features = ["full"] }
 
 # Serialization & errors

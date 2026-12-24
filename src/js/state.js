@@ -18,6 +18,7 @@ export const store = {
   friends: [],
   friendRequests: [],
   audioApps: [],
+  activeSession: null,
 };
 
 export function shortId(id) {

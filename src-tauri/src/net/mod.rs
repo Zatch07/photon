@@ -5,11 +5,7 @@ pub mod tunnel;
 
 use std::sync::Arc;
 
-use iroh::{
-    endpoint::presets,
-    protocol::Router,
-    Endpoint, RelayMode, RelayUrl,
-};
+use iroh::{endpoint::presets, protocol::Router, Endpoint, RelayMode, RelayUrl};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 
@@ -17,6 +13,8 @@ use crate::error::{AppError, AppResult};
 use crate::models::{AppMode, NetworkStatusPayload};
 use crate::net::control::ControlHandler;
 use crate::net::presence::{spawn_presence_loop, PresenceTracker};
+use crate::net::tunnel::{TunnelHandle, TunnelHandler};
+use crate::state::{ActiveSession, PendingSessions};
 use crate::storage::Storage;
 
 /// ALPN for lightweight JSON control signaling (friends, presence, sessions).
@@ -56,12 +54,16 @@ impl NetworkHandle {
 }
 
 /// Binds the persistent `iroh::Endpoint` (`presets::N0` + optional custom relay override),
-/// registers `/stream-app/control/1` on `iroh::protocol::Router`, and starts presence pinging.
+/// registers BOTH `/stream-app/control/1` and `/stream-app/tunnel/1` on `iroh::protocol::Router`,
+/// and starts presence pinging.
 pub async fn start_network(
     app: AppHandle,
     storage: Arc<Storage>,
     presence: Arc<PresenceTracker>,
     mode: Arc<RwLock<AppMode>>,
+    pending_sessions: Arc<PendingSessions>,
+    active_session: Arc<RwLock<Option<ActiveSession>>>,
+    client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
     custom_relay_url: Option<String>,
 ) -> AppResult<NetworkHandle> {
     let secret_key = storage.load_secret_key()?;
@@ -95,15 +97,20 @@ pub async fn start_network(
         Arc::clone(&storage),
         Arc::clone(&presence),
         Arc::clone(&mode),
+        pending_sessions,
+        Arc::clone(&active_session),
+        client_tunnel,
     );
+    let tunnel_handler = TunnelHandler::new(app.clone(), Arc::clone(&storage), active_session);
 
     let router = Router::builder(endpoint.clone())
         .accept(CONTROL_ALPN, control_handler)
+        .accept(TUNNEL_ALPN, tunnel_handler)
         .spawn();
 
     let presence_abort = spawn_presence_loop(app.clone(), endpoint.clone(), storage, presence);
 
-    tracing::info!(endpoint_id = %endpoint_id, "Photon iroh router started");
+    tracing::info!(endpoint_id = %endpoint_id, "Photon iroh router started (control + tunnel)");
 
     let _ = app.emit(
         EVENT_NETWORK_STATUS,

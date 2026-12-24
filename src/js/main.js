@@ -1,4 +1,5 @@
 import { api, listenEvent } from "./api.js";
+import { openSessionModal } from "./components/session-modal.js";
 import { renderDashboard } from "./pages/dashboard.js";
 import { renderFriends } from "./pages/friends.js";
 import { renderSettings } from "./pages/settings.js";
@@ -136,7 +137,7 @@ async function subscribeBackendEvents() {
     }
   });
 
-  await listenEvent("photon://friend-accepted", async (friend) => {
+  await listenEvent("photon://friend-accepted", (friend) => {
     store.friendRequests = store.friendRequests.filter((r) => r.endpointId !== friend.endpointId);
     const idx = store.friends.findIndex((f) => f.endpointId === friend.endpointId);
     if (idx >= 0) {
@@ -147,6 +148,19 @@ async function subscribeBackendEvents() {
     updateBadges();
     showToast(`${friend.username} accepted your friend request!`, "success");
     if (store.route === "dashboard" || store.route === "friends") {
+      renderCurrentPage();
+    }
+  });
+
+  // Phase 3: incoming Host approval modal (Gamepad / Mouse / Keyboard toggles).
+  await listenEvent("photon://session-request", (prompt) => {
+    openSessionModal(prompt);
+  });
+
+  // Phase 3: live session + QUIC tunnel state banner updates.
+  await listenEvent("photon://session-state", (session) => {
+    store.activeSession = session || null;
+    if (store.route === "dashboard") {
       renderCurrentPage();
     }
   });
@@ -163,6 +177,7 @@ async function bootstrap() {
     store.friends = payload.friends;
     store.friendRequests = payload.friendRequests;
     store.networkReady = payload.networkReady;
+    store.activeSession = payload.activeSession || null;
   } catch (err) {
     showToast(String(err), "error");
   }

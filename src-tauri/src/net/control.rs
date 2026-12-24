@@ -12,18 +12,25 @@ use tauri_plugin_notification::NotificationExt;
 use tokio::sync::RwLock;
 
 use crate::error::{AppError, AppResult};
-use crate::models::{AppMode, PresenceStatus};
+use crate::models::{
+    AppMode, IncomingSessionPrompt, InputPermissions, PresenceStatus,
+};
 use crate::net::presence::{PresenceTracker, PresenceUpdatePayload, EVENT_PRESENCE_UPDATED};
 use crate::net::protocol::{
     decode_message, encode_message, ControlMessage, SessionResponse, MAX_CONTROL_MSG_BYTES,
 };
+use crate::net::tunnel::{TunnelHandle, EVENT_SESSION_STATE};
 use crate::net::CONTROL_ALPN;
+use crate::state::{ActiveSession, PendingSessions};
 use crate::storage::Storage;
 
 pub const EVENT_FRIEND_REQUEST: &str = "photon://friend-request";
 pub const EVENT_FRIEND_ACCEPTED: &str = "photon://friend-accepted";
+pub const EVENT_SESSION_REQUEST: &str = "photon://session-request";
 
 const CONTROL_CALL_TIMEOUT: Duration = Duration::from_secs(8);
+/// Allow the Host user up to 60 seconds to accept/decline an incoming request modal.
+const SESSION_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_CODE_UNAUTHORIZED: u32 = 403;
 
 /// Handles incoming `/stream-app/control/1` connections over iroh.
@@ -39,6 +46,9 @@ pub struct ControlHandler {
     storage: Arc<Storage>,
     presence: Arc<PresenceTracker>,
     mode: Arc<RwLock<AppMode>>,
+    pending_sessions: Arc<PendingSessions>,
+    active_session: Arc<RwLock<Option<ActiveSession>>>,
+    client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
 }
 
 impl std::fmt::Debug for ControlHandler {
@@ -53,12 +63,18 @@ impl ControlHandler {
         storage: Arc<Storage>,
         presence: Arc<PresenceTracker>,
         mode: Arc<RwLock<AppMode>>,
+        pending_sessions: Arc<PendingSessions>,
+        active_session: Arc<RwLock<Option<ActiveSession>>>,
+        client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
     ) -> Self {
         Self {
             app,
             storage,
             presence,
             mode,
+            pending_sessions,
+            active_session,
+            client_tunnel,
         }
     }
 
@@ -204,18 +220,99 @@ impl ControlHandler {
                 }))
             }
 
-            ControlMessage::SessionRequest { session_id, .. } => {
+            ControlMessage::SessionRequest {
+                session_id,
+                endpoint_id,
+                username,
+                requester_mode,
+            } => {
                 if !is_friend {
                     tracing::warn!(remote = %remote_str, "Dropping SessionRequest from non-friend");
                     return Err(b"not-a-friend");
                 }
-                // Phase 3 will pop the native notification + Host approval modal.
-                Ok(Some(ControlMessage::SessionResponse(
-                    SessionResponse::Declined {
-                        session_id,
-                        reason: Some("Session signaling is enabled in Phase 3.".into()),
-                    },
-                )))
+                if endpoint_id != remote_str {
+                    tracing::warn!(remote = %remote_str, claimed = %endpoint_id, "Dropping spoofed SessionRequest");
+                    return Err(b"endpoint-id-mismatch");
+                }
+
+                // Decline cleanly if already inside an active streaming session.
+                if self.active_session.read().await.is_some() {
+                    return Ok(Some(ControlMessage::SessionResponse(
+                        SessionResponse::Declined {
+                            session_id,
+                            reason: Some("Host is already in an active session.".into()),
+                        },
+                    )));
+                }
+
+                let rx = self.pending_sessions.insert(session_id.clone());
+                let prompt = IncomingSessionPrompt {
+                    session_id: session_id.clone(),
+                    peer_endpoint_id: remote_str.clone(),
+                    peer_username: username.clone(),
+                    requested_mode: requester_mode,
+                    suggested_permissions: InputPermissions::default(),
+                };
+
+                let _ = self.app.emit(EVENT_SESSION_REQUEST, &prompt);
+                notify(
+                    &self.app,
+                    "Photon — Incoming Session Request",
+                    &format!("{username} wants to connect. Review input permissions in Photon."),
+                );
+
+                let response = match tokio::time::timeout(SESSION_APPROVAL_TIMEOUT, rx).await {
+                    Ok(Ok(reply)) => reply,
+                    _ => {
+                        self.pending_sessions.remove(&session_id);
+                        SessionResponse::Declined {
+                            session_id: session_id.clone(),
+                            reason: Some("Session request timed out.".into()),
+                        }
+                    }
+                };
+
+                if let SessionResponse::Accepted { permissions, .. } = &response {
+                    let my_mode = *self.mode.read().await;
+                    let session = ActiveSession {
+                        session_id: session_id.clone(),
+                        peer_endpoint_id: remote_str,
+                        peer_username: username,
+                        role: my_mode,
+                        permissions: *permissions,
+                        tunnel_active: false,
+                    };
+                    let info = session.to_info();
+                    *self.active_session.write().await = Some(session);
+                    let _ = self.app.emit(EVENT_SESSION_STATE, Some(info));
+                }
+
+                Ok(Some(ControlMessage::SessionResponse(response)))
+            }
+
+            ControlMessage::SessionEnd { session_id } => {
+                if !is_friend {
+                    return Err(b"not-a-friend");
+                }
+                let mut guard = self.active_session.write().await;
+                let matches = guard
+                    .as_ref()
+                    .map(|s| s.session_id == session_id && s.peer_endpoint_id == remote_str)
+                    .unwrap_or(false);
+                if matches {
+                    *guard = None;
+                    drop(guard);
+                    if let Some(tunnel) = self.client_tunnel.write().await.take() {
+                        tunnel.stop();
+                    }
+                    let _ = self
+                        .app
+                        .emit(EVENT_SESSION_STATE, Option::<crate::models::ActiveSessionInfo>::None);
+                }
+                Ok(Some(ControlMessage::Ack {
+                    accepted: true,
+                    message: None,
+                }))
             }
 
             other => {
@@ -258,7 +355,6 @@ impl ProtocolHandler for ControlHandler {
                 })?;
                 send.write_all(&bytes).await.map_err(AcceptError::from_err)?;
                 send.finish().map_err(AcceptError::from_err)?;
-                // Allow the peer to finish reading before the connection drops.
                 let _ = tokio::time::timeout(Duration::from_secs(2), connection.closed()).await;
             }
             Ok(None) => {
@@ -369,6 +465,49 @@ pub async fn ping_peer(
             "Unexpected presence response: {other:?}"
         ))),
     }
+}
+
+/// Sends a `SessionRequest` and waits for the Host's Accept/Decline response.
+pub async fn send_session_request(
+    endpoint: &Endpoint,
+    target_endpoint_id: &str,
+    session_id: &str,
+    my_endpoint_id: &str,
+    my_username: &str,
+    requester_mode: AppMode,
+) -> AppResult<SessionResponse> {
+    let msg = ControlMessage::SessionRequest {
+        session_id: session_id.to_owned(),
+        endpoint_id: my_endpoint_id.to_owned(),
+        username: my_username.to_owned(),
+        requester_mode,
+    };
+    match send_control_message(
+        endpoint,
+        target_endpoint_id,
+        &msg,
+        SESSION_APPROVAL_TIMEOUT + Duration::from_secs(5),
+    )
+    .await?
+    {
+        ControlMessage::SessionResponse(resp) => Ok(resp),
+        other => Err(AppError::Internal(format!(
+            "Unexpected session response: {other:?}"
+        ))),
+    }
+}
+
+/// Notifies the peer that the active session was disconnected.
+pub async fn send_session_end(
+    endpoint: &Endpoint,
+    target_endpoint_id: &str,
+    session_id: &str,
+) -> AppResult<()> {
+    let msg = ControlMessage::SessionEnd {
+        session_id: session_id.to_owned(),
+    };
+    let _ = send_control_message(endpoint, target_endpoint_id, &msg, CONTROL_CALL_TIMEOUT).await;
+    Ok(())
 }
 
 fn notify(app: &AppHandle, title: &str, body: &str) {

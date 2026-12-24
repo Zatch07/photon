@@ -35,6 +35,9 @@ pub enum ControlMessage {
         requester_mode: AppMode,
     },
     SessionResponse(SessionResponse),
+    SessionEnd {
+        session_id: String,
+    },
     Ack {
         accepted: bool,
         message: Option<String>,

@@ -157,6 +157,7 @@ pub struct BootstrapPayload {
     pub friends: Vec<Friend>,
     pub friend_requests: Vec<FriendRequestRecord>,
     pub network_ready: bool,
+    pub active_session: Option<ActiveSessionInfo>,
 }
 
 /// Incoming session request payload shown in the Host approval modal (Phase 3).
@@ -187,4 +188,27 @@ pub struct NetworkStatusPayload {
     pub endpoint_id: String,
     pub custom_relay_url: Option<String>,
     pub error: Option<String>,
+}
+
+/// Active streaming session snapshot emitted to the UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveSessionInfo {
+    pub session_id: String,
+    pub peer_endpoint_id: String,
+    pub peer_username: String,
+    pub role: AppMode,
+    pub permissions: InputPermissions,
+    pub tunnel_active: bool,
+    pub tcp_ports: Vec<u16>,
+    pub udp_ports: Vec<u16>,
+}
+
+/// Result returned from `send_session_request`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRequestOutcome {
+    pub accepted: bool,
+    pub session: Option<ActiveSessionInfo>,
+    pub reason: Option<String>,
 }

@@ -1,19 +1,24 @@
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use data_encoding::HEXLOWER;
+use iroh::SecretKey;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::audio;
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AppMode, AppSettings, AudioAppStream, BootstrapPayload, Friend, FriendRequestRecord,
-    IdentityInfo, InputPermissions, NetworkStatusPayload, PresenceStatus, SendFriendRequestResult,
+    ActiveSessionInfo, AppMode, AppSettings, AudioAppStream, BootstrapPayload, Friend,
+    FriendRequestRecord, IdentityInfo, InputPermissions, NetworkStatusPayload, PresenceStatus,
+    SendFriendRequestResult, SessionRequestOutcome,
 };
 use crate::net::control;
 use crate::net::presence::sweep_presence;
+use crate::net::protocol::SessionResponse;
 use crate::net::start_network;
-use crate::state::AppState;
+use crate::net::tunnel::{start_client_tunnel, EVENT_SESSION_STATE};
+use crate::state::{ActiveSession, AppState};
 
-/// Loads the initial dashboard snapshot with live friend presence overlaid.
+/// Loads the initial dashboard snapshot with live friend presence and session state overlaid.
 #[tauri::command]
 pub async fn get_bootstrap(state: State<'_, AppState>) -> AppResult<BootstrapPayload> {
     let identity = state.storage.get_identity()?;
@@ -25,6 +30,7 @@ pub async fn get_bootstrap(state: State<'_, AppState>) -> AppResult<BootstrapPay
     let friend_requests = state.storage.list_friend_requests()?;
     let mode = *state.mode.read().await;
     let network_ready = state.network.read().await.is_some();
+    let active_session = state.active_session.read().await.as_ref().map(|s| s.to_info());
 
     Ok(BootstrapPayload {
         identity,
@@ -33,6 +39,7 @@ pub async fn get_bootstrap(state: State<'_, AppState>) -> AppResult<BootstrapPay
         friends,
         friend_requests,
         network_ready,
+        active_session,
     })
 }
 
@@ -103,7 +110,6 @@ pub fn list_friend_requests(state: State<'_, AppState>) -> AppResult<Vec<FriendR
 }
 
 /// Persists an outgoing friend request and transmits `ControlMessage::FriendRequest` over iroh.
-/// If the peer is currently offline, the request remains saved locally so it can be retried.
 #[tauri::command]
 pub async fn send_friend_request(
     state: State<'_, AppState>,
@@ -249,6 +255,9 @@ pub async fn update_settings(
             next = ?updated.custom_relay_url,
             "Custom relay URL changed; restarting iroh endpoint"
         );
+        if let Some(tunnel) = state.client_tunnel.write().await.take() {
+            tunnel.stop();
+        }
         let old_handle = state.network.write().await.take();
         if let Some(handle) = old_handle {
             handle.shutdown().await;
@@ -259,6 +268,9 @@ pub async fn update_settings(
             Arc::clone(&state.storage),
             Arc::clone(&state.presence),
             Arc::clone(&state.mode),
+            Arc::clone(&state.pending_sessions),
+            Arc::clone(&state.active_session),
+            Arc::clone(&state.client_tunnel),
             updated.custom_relay_url.clone(),
         )
         .await?;
@@ -268,7 +280,7 @@ pub async fn update_settings(
     Ok(updated)
 }
 
-/// Lists active Linux PipeWire audio streams (empty placeholder on non-Linux or Phase 2).
+/// Lists active Linux PipeWire audio streams (wired in Phase 4).
 #[tauri::command]
 pub fn list_audio_apps(state: State<'_, AppState>) -> AppResult<Vec<AudioAppStream>> {
     let excluded = state.storage.get_settings()?.excluded_audio_apps;
@@ -285,30 +297,143 @@ pub fn set_audio_app_excluded(
     state.storage.set_audio_app_excluded(&app_name, excluded)
 }
 
-/// Initiates a session request to a saved, online friend (implemented in Phase 3).
+/// Sends a `SessionRequest` to a saved friend. On `Accepted`, immediately starts the
+/// local `127.0.0.1` QUIC TCP+UDP tunnel so Moonlight can connect to localhost.
 #[tauri::command]
 pub async fn send_session_request(
+    app: AppHandle,
     state: State<'_, AppState>,
     endpoint_id: String,
-) -> AppResult<()> {
+) -> AppResult<SessionRequestOutcome> {
     if !state.storage.is_friend(&endpoint_id)? {
         return Err(AppError::InvalidInput(
             "Only saved friends can receive session requests".into(),
         ));
     }
-    Err(AppError::NotImplemented(
-        "Session signaling & QUIC tunneling will be enabled in Phase 3",
-    ))
+
+    if state.active_session.read().await.is_some() {
+        return Err(AppError::Conflict(
+            "Disconnect the current session before starting a new one".into(),
+        ));
+    }
+
+    let ep = state
+        .network
+        .read()
+        .await
+        .as_ref()
+        .map(|h| h.endpoint.clone())
+        .ok_or_else(|| AppError::Internal("P2P endpoint is not ready yet".into()))?;
+
+    let identity = state.storage.get_identity()?;
+    let my_mode = *state.mode.read().await;
+    let session_id = generate_session_id();
+    let peer_username = state
+        .storage
+        .list_friends()?
+        .into_iter()
+        .find(|f| f.endpoint_id == endpoint_id)
+        .map(|f| f.username)
+        .unwrap_or_else(|| endpoint_id.clone());
+
+    let response = control::send_session_request(
+        &ep,
+        &endpoint_id,
+        &session_id,
+        &identity.endpoint_id,
+        &identity.username,
+        my_mode,
+    )
+    .await?;
+
+    match response {
+        SessionResponse::Accepted {
+            session_id: resp_id,
+            permissions,
+            ..
+        } => {
+            // Establish the Client-side 127.0.0.1 TCP+UDP QUIC tunnel immediately.
+            let tunnel = start_client_tunnel(&ep, &endpoint_id).await?;
+            *state.client_tunnel.write().await = Some(tunnel);
+
+            let session = ActiveSession {
+                session_id: resp_id,
+                peer_endpoint_id: endpoint_id,
+                peer_username,
+                role: my_mode,
+                permissions,
+                tunnel_active: true,
+            };
+            let info = session.to_info();
+            *state.active_session.write().await = Some(session);
+            let _ = app.emit(EVENT_SESSION_STATE, Some(info.clone()));
+
+            Ok(SessionRequestOutcome {
+                accepted: true,
+                session: Some(info),
+                reason: None,
+            })
+        }
+        SessionResponse::Declined { reason, .. } => Ok(SessionRequestOutcome {
+            accepted: false,
+            session: None,
+            reason,
+        }),
+    }
 }
 
-/// Responds to an incoming Host session request modal (implemented in Phase 3).
+/// Resolves an incoming Host `SessionRequest` modal with Accept/Decline and input flags.
 #[tauri::command]
 pub async fn respond_session_request(
-    _session_id: String,
-    _accepted: bool,
-    _permissions: InputPermissions,
+    state: State<'_, AppState>,
+    session_id: String,
+    accepted: bool,
+    permissions: InputPermissions,
 ) -> AppResult<()> {
-    Err(AppError::NotImplemented(
-        "Session responses & Sunshine orchestration will be enabled in Phase 3–4",
-    ))
+    let response = if accepted {
+        SessionResponse::Accepted {
+            session_id: session_id.clone(),
+            permissions,
+            pairing_pin: None, // Automated Sunshine pairing PIN wired in Phase 4.
+        }
+    } else {
+        SessionResponse::Declined {
+            session_id: session_id.clone(),
+            reason: Some("Declined by host.".into()),
+        }
+    };
+
+    if !state.pending_sessions.resolve(&session_id, response) {
+        return Err(AppError::NotFound(
+            "Session request expired or was already handled".into(),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Disconnects the active session, tears down the QUIC tunnel, and notifies the peer.
+#[tauri::command]
+pub async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    let active = state.active_session.write().await.take();
+
+    if let Some(tunnel) = state.client_tunnel.write().await.take() {
+        tunnel.stop();
+    }
+    state.sidecars.stop_all();
+
+    if let Some(session) = active {
+        if let Some(ep) = state.network.read().await.as_ref().map(|h| h.endpoint.clone()) {
+            let _ = control::send_session_end(&ep, &session.peer_endpoint_id, &session.session_id)
+                .await;
+        }
+    }
+
+    let _ = app.emit(EVENT_SESSION_STATE, Option::<ActiveSessionInfo>::None);
+    Ok(())
+}
+
+fn generate_session_id() -> String {
+    let bytes = SecretKey::generate().to_bytes();
+    HEXLOWER.encode(&bytes[..16])
 }

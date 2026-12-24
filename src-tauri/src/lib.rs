@@ -41,13 +41,16 @@ pub fn run() {
                 username = %identity.username,
                 endpoint_id = %identity.endpoint_id,
                 db = %db_path.display(),
-                "Photon Phase 2 initialized"
+                "Photon Phase 3 initialized"
             );
 
             let state = AppState::new(storage);
             let storage_arc = Arc::clone(&state.storage);
             let presence_arc = Arc::clone(&state.presence);
             let mode_arc = Arc::clone(&state.mode);
+            let pending_arc = Arc::clone(&state.pending_sessions);
+            let active_arc = Arc::clone(&state.active_session);
+            let tunnel_arc = Arc::clone(&state.client_tunnel);
             app.manage(state);
 
             // Spawn the iroh Endpoint & Router asynchronously so the window opens immediately.
@@ -58,6 +61,9 @@ pub fn run() {
                     storage_arc,
                     presence_arc,
                     mode_arc,
+                    pending_arc,
+                    active_arc,
+                    tunnel_arc,
                     relay_override.clone(),
                 )
                 .await
@@ -103,6 +109,7 @@ pub fn run() {
             commands::set_audio_app_excluded,
             commands::send_session_request,
             commands::respond_session_request,
+            commands::stop_session,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Photon Tauri application");
@@ -115,9 +122,14 @@ pub fn run() {
             }
             if matches!(event, RunEvent::Exit) {
                 if let Some(state) = app_handle.try_state::<AppState>() {
-                    let net_opt = tauri::async_runtime::block_on(async {
-                        state.network.write().await.take()
+                    let (tunnel_opt, net_opt) = tauri::async_runtime::block_on(async {
+                        let t = state.client_tunnel.write().await.take();
+                        let n = state.network.write().await.take();
+                        (t, n)
                     });
+                    if let Some(tunnel) = tunnel_opt {
+                        tunnel.stop();
+                    }
                     if let Some(net) = net_opt {
                         tauri::async_runtime::block_on(net.shutdown());
                     }
