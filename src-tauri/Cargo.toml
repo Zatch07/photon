@@ -1,6 +1,6 @@
 [package]
 name = "photon"
-version = "0.1.8"
+version = "0.1.9"
 description = "Lightweight P2P game streaming desktop app combining iroh, Sunshine, and Moonlight"
 authors = ["Photon Contributors"]
 license = "MIT"
