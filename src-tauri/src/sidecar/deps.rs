@@ -290,6 +290,11 @@ fn build_install_command(platform_id: &str, need_sunshine: bool, need_moonlight:
 }
 
 #[cfg(target_os = "linux")]
+pub fn launch_shell_in_terminal(shell_cmd: &str) -> bool {
+    spawn_linux_terminal(shell_cmd)
+}
+
+#[cfg(target_os = "linux")]
 fn spawn_linux_terminal(shell_cmd: &str) -> bool {
     let candidates: &[(&str, &[&str])] = &[
         ("konsole", &["-e", "sh", "-c"]),

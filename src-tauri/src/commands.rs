@@ -9,7 +9,8 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     ActiveSessionInfo, AppMode, AppSettings, AudioAppStream, BootstrapPayload, DependencyStatus,
     Friend, FriendRequestRecord, IdentityInfo, InputPermissions, NetworkStatusPayload,
-    PresenceStatus, SendFriendRequestResult, SessionRequestOutcome,
+    PresenceStatus, SendFriendRequestResult, SessionRequestOutcome, UpdateCheckResult,
+    UpdateInstallResult,
 };
 use crate::net::control;
 use crate::net::presence::sweep_presence;
@@ -18,6 +19,7 @@ use crate::net::start_network;
 use crate::net::tunnel::{start_client_tunnel, EVENT_SESSION_STATE};
 use crate::sidecar::deps;
 use crate::state::{ActiveSession, AppState};
+use crate::updater;
 
 /// Loads the initial dashboard snapshot with live friend presence and session state overlaid.
 #[tauri::command]
@@ -490,6 +492,31 @@ pub fn install_dependencies() -> AppResult<DependencyStatus> {
     let status = deps::check_dependencies();
     deps::launch_installer(&status)?;
     Ok(status)
+}
+
+/// Checks GitHub Releases (`Zatch07/photon`) for a newer version.
+#[tauri::command]
+pub async fn check_for_updates() -> AppResult<UpdateCheckResult> {
+    updater::check_for_updates().await
+}
+
+/// Downloads the verified GitHub Release installer for this OS and launches it.
+/// Exits Photon cleanly on Windows/AppImage once the installer starts.
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    asset_url: String,
+    asset_name: String,
+) -> AppResult<UpdateInstallResult> {
+    let result = updater::download_and_install(&asset_url, &asset_name).await?;
+    if result.should_exit {
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+            app_handle.exit(0);
+        });
+    }
+    Ok(result)
 }
 
 fn generate_session_id() -> String {

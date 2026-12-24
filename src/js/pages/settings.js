@@ -128,6 +128,24 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     <section class="card">
       <div class="session-banner-top" style="margin-bottom: 6px;">
         <div>
+          <h2 class="card-title">Updates</h2>
+          <p class="card-desc" style="margin-bottom: 0;">
+            Check upstream GitHub Releases (<code>Zatch07/photon</code>) for newer versions and install in one click.
+          </p>
+        </div>
+        <button id="check-updates-btn" class="btn btn-secondary btn-sm" type="button">
+          ${REFRESH_ICON}
+          <span>Check for Updates</span>
+        </button>
+      </div>
+      <div id="update-status-area">
+        ${renderUpdateStatus(store.updateInfo)}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="session-banner-top" style="margin-bottom: 6px;">
+        <div>
           <h2 class="card-title">Streaming Engines (Sunshine &amp; Moonlight)</h2>
           <p class="card-desc" style="margin-bottom: 0;">
             Check whether Sunshine (Host) and Moonlight (Client) are installed or launch the automatic installer for your OS.
@@ -219,6 +237,59 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     }
   });
 
+  root.querySelector("#check-updates-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const label = btn.querySelector("span");
+    btn.disabled = true;
+    btn.classList.add("is-spinning");
+    if (label) label.textContent = "Checking…";
+    try {
+      const info = await api.checkForUpdates();
+      store.updateInfo = info;
+      document
+        .getElementById("update-nav-dot")
+        ?.classList.toggle("hidden", !info.updateAvailable);
+      if (info.updateAvailable) {
+        showToast(`Update v${info.latestVersion} available!`, "success");
+      } else {
+        showToast(`You're on the latest version (v${info.currentVersion}).`);
+      }
+      rerender();
+    } catch (err) {
+      showToast(String(err), "error");
+      btn.disabled = false;
+      btn.classList.remove("is-spinning");
+      if (label) label.textContent = "Check for Updates";
+    }
+  });
+
+  root.querySelector("#install-update-btn")?.addEventListener("click", async (e) => {
+    const info = store.updateInfo;
+    if (!info?.assetUrl || !info?.assetName) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Downloading…";
+    try {
+      const res = await api.installUpdate(info.assetUrl, info.assetName);
+      showToast(res.message, "success");
+    } catch (err) {
+      showToast(String(err), "error");
+      btn.disabled = false;
+      btn.textContent = "Update Now";
+    }
+  });
+
+  root.querySelector("#copy-release-url-btn")?.addEventListener("click", async () => {
+    const url = store.updateInfo?.releaseUrl;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("Release URL copied.", "success");
+    } catch {
+      window.prompt("Release URL:", url);
+    }
+  });
+
   root.querySelector("#check-engines-btn")?.addEventListener("click", async () => {
     try {
       const status = await api.getDependencyStatus();
@@ -272,4 +343,47 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       }
     });
   });
+}
+
+function renderUpdateStatus(info) {
+  if (!info) {
+    return `<div class="list-item-sub" style="margin-top: 8px;">Click Check for Updates to query the latest release on GitHub.</div>`;
+  }
+
+  if (!info.updateAvailable) {
+    return `
+      <div class="list-item" style="margin-top: 10px;">
+        <div class="list-item-info">
+          <span class="list-item-title">Photon <span class="mono">v${escapeHtml(info.currentVersion)}</span></span>
+          <span class="list-item-sub">Latest published release: <span class="mono">v${escapeHtml(info.latestVersion)}</span></span>
+        </div>
+        <span class="badge badge-online">Up to date</span>
+      </div>
+    `;
+  }
+
+  const sizeMb = info.assetSizeBytes
+    ? ` (${(info.assetSizeBytes / (1024 * 1024)).toFixed(1)} MB)`
+    : "";
+
+  return `
+    <div class="list-item" style="margin-top: 10px; align-items: flex-start;">
+      <div class="list-item-info">
+        <span class="list-item-title">
+          Update available: <span class="mono">v${escapeHtml(info.currentVersion)}</span> → <span class="mono">v${escapeHtml(info.latestVersion)}</span>
+        </span>
+        <span class="list-item-sub mono">
+          ${info.assetName ? `${escapeHtml(info.assetName)}${escapeHtml(sizeMb)}` : "No matching auto-installer found for this OS"}
+        </span>
+      </div>
+      <div class="list-item-actions">
+        <button id="copy-release-url-btn" class="btn btn-ghost btn-sm" type="button">Copy Link</button>
+        ${
+          info.assetUrl && info.assetName
+            ? `<button id="install-update-btn" class="btn btn-primary btn-sm" type="button">Update Now</button>`
+            : ""
+        }
+      </div>
+    </div>
+  `;
 }

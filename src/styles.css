@@ -443,6 +443,13 @@ select,
   color: var(--cta-ink);
 }
 
+.nav-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--online);
+}
+
 .sidebar-footer {
   margin-top: auto;
   padding-top: 12px;

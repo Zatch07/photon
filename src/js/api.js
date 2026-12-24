@@ -45,4 +45,7 @@ export const api = {
 
   getDependencyStatus: () => invoke("get_dependency_status"),
   installDependencies: () => invoke("install_dependencies"),
+
+  checkForUpdates: () => invoke("check_for_updates"),
+  installUpdate: (assetUrl, assetName) => invoke("install_update", { assetUrl, assetName }),
 };

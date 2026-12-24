@@ -236,6 +236,18 @@ async function bootstrap() {
   } catch {
     // Non-fatal; user can still check from Settings.
   }
+
+  // Silently check GitHub Releases for updates once on startup.
+  try {
+    const info = await api.checkForUpdates();
+    store.updateInfo = info;
+    if (info?.updateAvailable) {
+      document.getElementById("update-nav-dot")?.classList.remove("hidden");
+      showToast(`Photon v${info.latestVersion} is available in Settings → Updates.`, "success");
+    }
+  } catch {
+    // Offline or no published release yet — ignore quietly.
+  }
 }
 
 bootstrap();

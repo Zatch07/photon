@@ -6,6 +6,7 @@ pub mod net;
 pub mod sidecar;
 pub mod state;
 pub mod storage;
+pub mod updater;
 
 use std::sync::Arc;
 
@@ -114,6 +115,8 @@ pub fn run() {
             commands::stop_session,
             commands::get_dependency_status,
             commands::install_dependencies,
+            commands::check_for_updates,
+            commands::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Photon Tauri application");

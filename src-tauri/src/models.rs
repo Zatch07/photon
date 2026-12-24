@@ -226,3 +226,25 @@ pub struct DependencyStatus {
     pub install_command: String,
     pub auto_install_supported: bool,
 }
+
+/// Result of checking GitHub Releases for a newer version of Photon.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_url: String,
+    pub release_notes: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size_bytes: Option<u64>,
+}
+
+/// Result of downloading and launching an update installer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallResult {
+    pub message: String,
+    pub should_exit: bool,
+}
