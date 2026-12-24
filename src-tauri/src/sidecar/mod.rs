@@ -104,7 +104,10 @@ impl SidecarManager {
 
         let conf_arg = conf_path.to_string_lossy().to_string();
         let proc = if let Some(system_bin) = deps::find_sunshine() {
-            let bin_dir = system_bin.parent().map(PathBuf::from);
+            let bin_dir = system_bin
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(PathBuf::from);
             tracing::info!(bin = %system_bin.display(), cwd = ?bin_dir, conf = %conf_arg, "Spawning system Sunshine");
             seed_system_sunshine_creds(&system_bin, &conf_arg, &creds);
             let mut cmd = std::process::Command::new(&system_bin);
@@ -342,7 +345,7 @@ fn seed_system_sunshine_creds(
     creds: &sunshine::SunshineCredentials,
 ) {
     let mut cmd = std::process::Command::new(bin);
-    if let Some(dir) = bin.parent() {
+    if let Some(dir) = bin.parent().filter(|p| !p.as_os_str().is_empty()) {
         cmd.current_dir(dir);
     }
     match cmd
@@ -366,7 +369,7 @@ fn seed_system_sunshine_creds(
     }
 
     let mut fallback_cmd = std::process::Command::new(bin);
-    if let Some(dir) = bin.parent() {
+    if let Some(dir) = bin.parent().filter(|p| !p.as_os_str().is_empty()) {
         fallback_cmd.current_dir(dir);
     }
     match fallback_cmd

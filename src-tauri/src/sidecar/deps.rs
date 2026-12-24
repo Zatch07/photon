@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::error::{AppError, AppResult};
 use crate::models::DependencyStatus;
 
-/// Minimum file size to treat a bundled sidecar as a real binary rather than a dev stub.
-pub const MIN_REAL_BINARY_BYTES: u64 = 4096;
+/// Minimum file size (1 MiB) to treat a binary as a real Sunshine/Moonlight executable
+/// rather than a CI/dev placeholder stub (~140 KiB on Windows).
+pub const MIN_REAL_BINARY_BYTES: u64 = 1_048_576;
 
 /// Locates a real `sunshine` executable on the host system.
 pub fn find_sunshine() -> Option<PathBuf> {
@@ -144,20 +145,34 @@ pub fn launch_installer(status: &DependencyStatus) -> AppResult<()> {
 }
 
 fn locate_binary(names: &[&str], extras: &[&str]) -> Option<PathBuf> {
+    let self_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+
+    // Check explicit standard install directories first so system Sunshine/Moonlight
+    // always wins over anything accidentally in PATH or Photon's own directory.
+    for raw in extras {
+        let candidate = PathBuf::from(raw);
+        if is_real_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
+            // Skip empty/relative PATH segments (which caused cwd=Some("") -> os error 123 on Windows).
+            if dir.as_os_str().is_empty() || !dir.is_absolute() {
+                continue;
+            }
+            if self_dir.as_deref() == Some(dir.as_path()) {
+                continue;
+            }
             for name in names {
                 let candidate = dir.join(name);
                 if is_real_file(&candidate) {
                     return Some(candidate);
                 }
             }
-        }
-    }
-    for raw in extras {
-        let candidate = PathBuf::from(raw);
-        if is_real_file(&candidate) {
-            return Some(candidate);
         }
     }
     None

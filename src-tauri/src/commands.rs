@@ -432,10 +432,20 @@ pub async fn respond_session_request(
             {
                 Ok(pin) => pairing_pin = Some(pin),
                 Err(err) => {
-                    tracing::warn!(%err, "Sunshine sidecar did not launch");
+                    tracing::error!(%err, "Sunshine failed to launch; declining session cleanly");
                     let _ = app.emit("photon://sidecar-warning", err.to_string());
+                    let decline = SessionResponse::Declined {
+                        session_id: session_id.clone(),
+                        reason: Some(format!("Host failed to start Sunshine: {err}")),
+                    };
+                    let _ = state.pending_sessions.resolve(&session_id, decline);
+                    return Err(err);
                 }
             }
+        }
+
+        if mode != AppMode::Host {
+            tracing::warn!("Accept clicked while not in Host mode; no pairing PIN generated");
         }
 
         SessionResponse::Accepted {
