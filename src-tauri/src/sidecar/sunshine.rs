@@ -25,6 +25,10 @@ const SUNSHINE_CREDS_FILE: &str = "sunshine_creds.json";
 const SUNSHINE_STATE_CREDS_FILE: &str = "sunshine_state_creds.json";
 const SUNSHINE_STATE_FILE: &str = "sunshine_state.json";
 const SUNSHINE_LOG_FILE: &str = "sunshine.log";
+const SUNSHINE_APPS_FILE: &str = "apps.json";
+const SUNSHINE_CREDS_DIR: &str = "credentials";
+const SUNSHINE_PKEY_FILE: &str = "cakey.pem";
+const SUNSHINE_CERT_FILE: &str = "cacert.pem";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SunshineCredentials {
@@ -45,15 +49,19 @@ struct PendingPairing {
 }
 
 /// Generates a localhost-bound Sunshine configuration applying the Host's
-/// per-session input permissions, streaming presets, writable state/log paths,
+/// per-session input permissions, streaming presets, writable state/TLS/log paths,
 /// and optional PipeWire sink.
+#[allow(clippy::too_many_arguments)]
 pub fn render_sunshine_config(
     permissions: InputPermissions,
     streaming: &StreamingSettings,
     virtual_sink: Option<&str>,
     credentials_file: &Path,
     state_file: &Path,
-    log_file: &Path,
+    log_path: &Path,
+    pkey_file: &Path,
+    cert_file: &Path,
+    apps_file: &Path,
 ) -> String {
     let mut lines = vec![
         "bind_address = 127.0.0.1".to_owned(),
@@ -65,7 +73,10 @@ pub fn render_sunshine_config(
         "stream_audio = enabled".to_owned(),
         format!("file_state = {}", state_file.display()),
         format!("credentials_file = {}", credentials_file.display()),
-        format!("log_file = {}", log_file.display()),
+        format!("log_path = {}", log_path.display()),
+        format!("pkey = {}", pkey_file.display()),
+        format!("cert = {}", cert_file.display()),
+        format!("file_apps = {}", apps_file.display()),
     ];
 
     if let Some(sink) = virtual_sink.filter(|s| !s.trim().is_empty()) {
@@ -82,12 +93,16 @@ pub fn prepare_sunshine_files(
     streaming: &StreamingSettings,
     virtual_sink: Option<&str>,
 ) -> AppResult<(PathBuf, SunshineCredentials)> {
-    std::fs::create_dir_all(runtime_dir)?;
+    let creds_dir = runtime_dir.join(SUNSHINE_CREDS_DIR);
+    std::fs::create_dir_all(&creds_dir)?;
 
     let creds = load_or_create_creds(runtime_dir)?;
     let state_creds_path = runtime_dir.join(SUNSHINE_STATE_CREDS_FILE);
     let state_path = runtime_dir.join(SUNSHINE_STATE_FILE);
     let log_path = runtime_dir.join(SUNSHINE_LOG_FILE);
+    let pkey_path = creds_dir.join(SUNSHINE_PKEY_FILE);
+    let cert_path = creds_dir.join(SUNSHINE_CERT_FILE);
+    let apps_path = runtime_dir.join(SUNSHINE_APPS_FILE);
     let conf_path = runtime_dir.join(SUNSHINE_CONF_FILE);
 
     let conf = render_sunshine_config(
@@ -97,6 +112,9 @@ pub fn prepare_sunshine_files(
         &state_creds_path,
         &state_path,
         &log_path,
+        &pkey_path,
+        &cert_path,
+        &apps_path,
     );
     std::fs::write(&conf_path, conf)?;
 
