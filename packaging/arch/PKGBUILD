@@ -1,0 +1,35 @@
+# Maintainer: Photon Contributors
+# Native Arch Linux / CachyOS package for Photon
+
+pkgname=photon-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Lightweight P2P game streaming desktop app combining iroh, Sunshine, and Moonlight"
+arch=('x86_64')
+url="https://github.com/Zatch07/photon"
+license=('MIT')
+depends=(
+  'webkit2gtk-4.1'
+  'gtk3'
+  'libayatana-appindicator'
+  'pipewire'
+  'hicolor-icon-theme'
+)
+optdepends=(
+  'sunshine: host game streaming engine'
+  'moonlight-qt: client game streaming engine'
+  'paru: optional AUR helper for automatic Sunshine install on vanilla Arch'
+)
+provides=('photon')
+conflicts=('photon')
+install='photon.install'
+
+# In CI, the prebuilt Tauri binary & icon are placed directly in $startdir/dist
+source=()
+sha256sums=()
+
+package() {
+  install -Dm755 "${startdir}/photon" "${pkgdir}/usr/bin/photon"
+  install -Dm644 "${startdir}/icon.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/photon.png"
+  install -Dm644 "${startdir}/photon.desktop" "${pkgdir}/usr/share/applications/photon.desktop"
+}

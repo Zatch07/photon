@@ -212,3 +212,17 @@ pub struct SessionRequestOutcome {
     pub session: Option<ActiveSessionInfo>,
     pub reason: Option<String>,
 }
+
+/// Detection status for Sunshine (Host) and Moonlight (Client) streaming engines.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyStatus {
+    pub sunshine_installed: bool,
+    pub sunshine_path: Option<String>,
+    pub moonlight_installed: bool,
+    pub moonlight_path: Option<String>,
+    pub platform_id: String,
+    pub platform_label: String,
+    pub install_command: String,
+    pub auto_install_supported: bool,
+}

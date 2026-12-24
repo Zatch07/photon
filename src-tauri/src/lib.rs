@@ -112,6 +112,8 @@ pub fn run() {
             commands::send_session_request,
             commands::respond_session_request,
             commands::stop_session,
+            commands::get_dependency_status,
+            commands::install_dependencies,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Photon Tauri application");

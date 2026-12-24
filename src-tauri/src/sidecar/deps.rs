@@ -1,0 +1,317 @@
+//! Cross-platform detection and guided installation of Sunshine and Moonlight.
+//! Supports Windows (`winget`), macOS (`brew`), Arch Linux / CachyOS (`pacman` / `paru` / `yay`),
+//! and Ubuntu / Debian / other Linux distros (`flatpak` / `apt`).
+
+use std::path::{Path, PathBuf};
+
+use crate::error::{AppError, AppResult};
+use crate::models::DependencyStatus;
+
+/// Minimum file size to treat a bundled sidecar as a real binary rather than a dev stub.
+pub const MIN_REAL_BINARY_BYTES: u64 = 4096;
+
+/// Locates a real `sunshine` executable on the host system.
+pub fn find_sunshine() -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["sunshine.exe", "sunshine"]
+    } else {
+        &["sunshine"]
+    };
+    let extras: &[&str] = if cfg!(windows) {
+        &[
+            r"C:\Program Files\Sunshine\sunshine.exe",
+            r"C:\Program Files (x86)\Sunshine\sunshine.exe",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "/opt/homebrew/bin/sunshine",
+            "/usr/local/bin/sunshine",
+            "/Applications/Sunshine.app/Contents/MacOS/sunshine",
+        ]
+    } else {
+        &["/usr/bin/sunshine", "/usr/local/bin/sunshine"]
+    };
+    locate_binary(names, extras)
+}
+
+/// Locates a real `moonlight` / `moonlight-qt` executable on the host system.
+pub fn find_moonlight() -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["Moonlight.exe", "moonlight.exe", "moonlight"]
+    } else {
+        &["moonlight-qt", "moonlight"]
+    };
+    let extras: &[&str] = if cfg!(windows) {
+        &[
+            r"C:\Program Files\Moonlight Game Streaming\Moonlight.exe",
+            r"C:\Program Files (x86)\Moonlight Game Streaming\Moonlight.exe",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "/Applications/Moonlight.app/Contents/MacOS/Moonlight",
+            "/opt/homebrew/bin/moonlight",
+            "/usr/local/bin/moonlight",
+        ]
+    } else {
+        &[
+            "/usr/bin/moonlight-qt",
+            "/usr/bin/moonlight",
+            "/usr/local/bin/moonlight-qt",
+            "/usr/local/bin/moonlight",
+        ]
+    };
+    locate_binary(names, extras)
+}
+
+/// Checks system installs (and optional Flatpak installs on Linux) and builds the
+/// right distro-specific installation command for missing engines.
+pub fn check_dependencies() -> DependencyStatus {
+    let sunshine = find_sunshine().or_else(|| find_flatpak("dev.lizardbyte.app.Sunshine"));
+    let moonlight = find_moonlight().or_else(|| find_flatpak("com.moonlight_stream.Moonlight"));
+
+    let (platform_id, platform_label) = detect_platform();
+    let install_command = build_install_command(
+        &platform_id,
+        sunshine.is_none(),
+        moonlight.is_none(),
+    );
+    let auto_install_supported = !install_command.is_empty();
+
+    DependencyStatus {
+        sunshine_installed: sunshine.is_some(),
+        sunshine_path: sunshine.map(|p| p.display().to_string()),
+        moonlight_installed: moonlight.is_some(),
+        moonlight_path: moonlight.map(|p| p.display().to_string()),
+        platform_id,
+        platform_label,
+        install_command,
+        auto_install_supported,
+    }
+}
+
+/// Launches the platform's native installer command in a visible terminal window so
+/// the user sees download progress and can approve OS prompts (UAC / sudo).
+pub fn launch_installer(status: &DependencyStatus) -> AppResult<()> {
+    if status.sunshine_installed && status.moonlight_installed {
+        return Ok(());
+    }
+    if status.install_command.is_empty() {
+        return Err(AppError::Internal(
+            "No automatic installer command available for this platform".into(),
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "$Host.UI.RawUI.WindowTitle = 'Photon Dependency Installer'; Write-Host 'Installing missing streaming engines...' -ForegroundColor Cyan; {}; Write-Host ''; Write-Host 'Done! Return to Photon and click Re-check.' -ForegroundColor Green; Pause",
+            status.install_command
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoExit", "-Command", &script])
+            .spawn()
+            .map_err(|e| AppError::Internal(format!("Failed to launch PowerShell installer: {e}")))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let escaped = status.install_command.replace('"', "\\\"");
+        let osa = format!(
+            "tell application \"Terminal\" to do script \"{escaped}; echo; echo 'Done! Return to Photon and click Re-check.'\""
+        );
+        std::process::Command::new("osascript")
+            .args(["-e", &osa])
+            .spawn()
+            .map_err(|e| AppError::Internal(format!("Failed to launch Terminal installer: {e}")))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let shell_cmd = format!(
+            "{}; echo ''; echo 'Done! Press Enter to close and return to Photon.'; read -r _",
+            status.install_command
+        );
+        if spawn_linux_terminal(&shell_cmd) {
+            return Ok(());
+        }
+        Err(AppError::Internal(format!(
+            "Could not detect a terminal emulator. Run manually:\n{}",
+            status.install_command
+        )))
+    }
+}
+
+fn locate_binary(names: &[&str], extras: &[&str]) -> Option<PathBuf> {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in names {
+                let candidate = dir.join(name);
+                if is_real_file(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    for raw in extras {
+        let candidate = PathBuf::from(raw);
+        if is_real_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_real_file(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && m.len() >= MIN_REAL_BINARY_BYTES)
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn find_flatpak(app_id: &str) -> Option<PathBuf> {
+    let ok = std::process::Command::new("flatpak")
+        .args(["info", app_id])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        Some(PathBuf::from(format!("flatpak:{app_id}")))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn find_flatpak(_app_id: &str) -> Option<PathBuf> {
+    None
+}
+
+fn detect_platform() -> (String, String) {
+    #[cfg(target_os = "windows")]
+    {
+        return ("windows".to_owned(), "Windows".to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return ("macos".to_owned(), "macOS".to_owned());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let raw = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let lower = raw.to_lowercase();
+        if lower.contains("id=cachyos") || lower.contains("cachyos") {
+            return ("cachyos".to_owned(), "CachyOS (Arch Linux)".to_owned());
+        }
+        if lower.contains("id=arch") || lower.contains("id_like=arch") || lower.contains("id_like=\"arch") {
+            return ("arch".to_owned(), "Arch Linux".to_owned());
+        }
+        if lower.contains("id=ubuntu") {
+            return ("ubuntu".to_owned(), "Ubuntu / Debian".to_owned());
+        }
+        if lower.contains("id=debian") || lower.contains("id_like=debian") {
+            return ("debian".to_owned(), "Debian / Ubuntu".to_owned());
+        }
+        if lower.contains("id=fedora") {
+            return ("fedora".to_owned(), "Fedora".to_owned());
+        }
+        ("linux".to_owned(), "Linux".to_owned())
+    }
+}
+
+fn build_install_command(platform_id: &str, need_sunshine: bool, need_moonlight: bool) -> String {
+    if !need_sunshine && !need_moonlight {
+        return String::new();
+    }
+
+    match platform_id {
+        "windows" => {
+            let mut cmds = Vec::new();
+            if need_sunshine {
+                cmds.push("winget install -e --id LizardByte.Sunshine --accept-source-agreements --accept-package-agreements");
+            }
+            if need_moonlight {
+                cmds.push("winget install -e --id MoonlightGameStreamingProject.Moonlight --accept-source-agreements --accept-package-agreements");
+            }
+            cmds.join("; ")
+        }
+        "macos" => {
+            let mut cmds = Vec::new();
+            if need_sunshine {
+                cmds.push("brew install lizardbyte/homebrew/sunshine");
+            }
+            if need_moonlight {
+                cmds.push("brew install --cask moonlight");
+            }
+            cmds.join(" && ")
+        }
+        "cachyos" => {
+            let mut pkgs = Vec::new();
+            if need_sunshine {
+                pkgs.push("sunshine");
+            }
+            if need_moonlight {
+                pkgs.push("moonlight-qt");
+            }
+            // CachyOS ships sunshine & moonlight-qt in its repos; fall back to AUR helper if needed.
+            format!(
+                "if command -v paru >/dev/null 2>&1; then paru -S --needed {}; else sudo pacman -S --needed {}; fi",
+                pkgs.join(" "),
+                pkgs.join(" ")
+            )
+        }
+        "arch" => {
+            let mut cmds = Vec::new();
+            if need_moonlight {
+                cmds.push("sudo pacman -S --needed moonlight-qt".to_owned());
+            }
+            if need_sunshine {
+                cmds.push(
+                    "if command -v paru >/dev/null 2>&1; then paru -S --needed sunshine; elif command -v yay >/dev/null 2>&1; then yay -S --needed sunshine; else flatpak install -y flathub dev.lizardbyte.app.Sunshine; fi".to_owned(),
+                );
+            }
+            cmds.join(" && ")
+        }
+        "ubuntu" | "debian" | "fedora" | "linux" => {
+            let mut apps = Vec::new();
+            if need_sunshine {
+                apps.push("dev.lizardbyte.app.Sunshine");
+            }
+            if need_moonlight {
+                apps.push("com.moonlight_stream.Moonlight");
+            }
+            format!("flatpak install -y flathub {}", apps.join(" "))
+        }
+        _ => String::new(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux_terminal(shell_cmd: &str) -> bool {
+    let candidates: &[(&str, &[&str])] = &[
+        ("konsole", &["-e", "sh", "-c"]),
+        ("kitty", &["sh", "-c"]),
+        ("alacritty", &["-e", "sh", "-c"]),
+        ("gnome-terminal", &["--", "sh", "-c"]),
+        ("xfce4-terminal", &["-e"]),
+        ("foot", &["sh", "-c"]),
+        ("xterm", &["-e", "sh", "-c"]),
+    ];
+
+    for (term, args) in candidates {
+        let found = locate_binary(&[term], &[]).is_some();
+        if !found {
+            continue;
+        }
+        let mut cmd = std::process::Command::new(term);
+        cmd.args(*args);
+        cmd.arg(shell_cmd);
+        if cmd.spawn().is_ok() {
+            return true;
+        }
+    }
+    false
+}

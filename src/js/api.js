@@ -42,4 +42,7 @@ export const api = {
   respondSessionRequest: (sessionId, accepted, permissions) =>
     invoke("respond_session_request", { sessionId, accepted, permissions }),
   stopSession: () => invoke("stop_session"),
+
+  getDependencyStatus: () => invoke("get_dependency_status"),
+  installDependencies: () => invoke("install_dependencies"),
 };

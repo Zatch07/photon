@@ -1,4 +1,5 @@
 import { api } from "../api.js";
+import { openSetupModal } from "../components/setup-modal.js";
 import { escapeHtml, showToast, store } from "../state.js";
 
 const RESOLUTIONS = [
@@ -125,6 +126,20 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     </form>
 
     <section class="card">
+      <div class="session-banner-top" style="margin-bottom: 6px;">
+        <div>
+          <h2 class="card-title">Streaming Engines (Sunshine &amp; Moonlight)</h2>
+          <p class="card-desc" style="margin-bottom: 0;">
+            Check whether Sunshine (Host) and Moonlight (Client) are installed or launch the automatic installer for your OS.
+          </p>
+        </div>
+        <button id="check-engines-btn" class="btn btn-secondary btn-sm" type="button">
+          Check &amp; Install
+        </button>
+      </div>
+    </section>
+
+    <section class="card">
       <div class="session-banner-top" style="margin-bottom: 8px;">
         <div>
           <h2 class="card-title">App Audio Muting (Linux PipeWire)</h2>
@@ -199,6 +214,15 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       store.identity.username = updated.username;
       updateTopbar();
       showToast("Settings saved.", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  });
+
+  root.querySelector("#check-engines-btn")?.addEventListener("click", async () => {
+    try {
+      const status = await api.getDependencyStatus();
+      openSetupModal(status);
     } catch (err) {
       showToast(String(err), "error");
     }

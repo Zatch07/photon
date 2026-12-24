@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Photon
+Comment=Lightweight P2P game streaming desktop app (iroh + Sunshine + Moonlight)
+Exec=photon
+Icon=photon
+Terminal=false
+Type=Application
+Categories=Game;Network;
+StartupWMClass=photon

@@ -7,15 +7,16 @@ use tauri::{AppHandle, Emitter, State};
 use crate::audio;
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    ActiveSessionInfo, AppMode, AppSettings, AudioAppStream, BootstrapPayload, Friend,
-    FriendRequestRecord, IdentityInfo, InputPermissions, NetworkStatusPayload, PresenceStatus,
-    SendFriendRequestResult, SessionRequestOutcome,
+    ActiveSessionInfo, AppMode, AppSettings, AudioAppStream, BootstrapPayload, DependencyStatus,
+    Friend, FriendRequestRecord, IdentityInfo, InputPermissions, NetworkStatusPayload,
+    PresenceStatus, SendFriendRequestResult, SessionRequestOutcome,
 };
 use crate::net::control;
 use crate::net::presence::sweep_presence;
 use crate::net::protocol::SessionResponse;
 use crate::net::start_network;
 use crate::net::tunnel::{start_client_tunnel, EVENT_SESSION_STATE};
+use crate::sidecar::deps;
 use crate::state::{ActiveSession, AppState};
 
 /// Loads the initial dashboard snapshot with live friend presence and session state overlaid.
@@ -474,6 +475,21 @@ pub async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> AppResu
 
     let _ = app.emit(EVENT_SESSION_STATE, Option::<ActiveSessionInfo>::None);
     Ok(())
+}
+
+/// Checks whether Sunshine and Moonlight are installed on this system.
+#[tauri::command]
+pub fn get_dependency_status() -> DependencyStatus {
+    deps::check_dependencies()
+}
+
+/// Launches the native installer command (winget / brew / paru / pacman / flatpak)
+/// to install any missing Sunshine or Moonlight dependency.
+#[tauri::command]
+pub fn install_dependencies() -> AppResult<DependencyStatus> {
+    let status = deps::check_dependencies();
+    deps::launch_installer(&status)?;
+    Ok(status)
 }
 
 fn generate_session_id() -> String {

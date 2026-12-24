@@ -1,5 +1,6 @@
 import { api, listenEvent } from "./api.js";
 import { openSessionModal } from "./components/session-modal.js";
+import { openSetupModal } from "./components/setup-modal.js";
 import { renderDashboard } from "./pages/dashboard.js";
 import { renderFriends } from "./pages/friends.js";
 import { renderSettings } from "./pages/settings.js";
@@ -225,6 +226,16 @@ async function bootstrap() {
   updateTopbar();
   updateBadges();
   renderCurrentPage(true);
+
+  // Prompt user to install missing Sunshine/Moonlight once on startup.
+  try {
+    const depStatus = await api.getDependencyStatus();
+    if (!depStatus.sunshineInstalled || !depStatus.moonlightInstalled) {
+      openSetupModal(depStatus);
+    }
+  } catch {
+    // Non-fatal; user can still check from Settings.
+  }
 }
 
 bootstrap();

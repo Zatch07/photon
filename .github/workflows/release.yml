@@ -100,11 +100,71 @@ jobs:
           releaseName: "Photon ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.0' }}"
           releaseBody: |
             ### Installers (download for your OS)
-            - **Windows:** `Photon_*_x64-setup.exe` (NSIS installer) or `.msi`
+            - **Windows:** `Photon_*_x64-setup.exe` *(NSIS installer — prompts to install Sunshine & Moonlight via winget)* or `.msi`
             - **macOS (Apple Silicon):** `Photon_*_aarch64.dmg`
-            - **Linux:** `Photon_*_amd64.deb` (Debian/Ubuntu) or `.AppImage`
+            - **Ubuntu / Debian:** `Photon_*_amd64.deb` or `.AppImage`
+            - **Arch Linux / CachyOS:** `photon-bin-*-x86_64.pkg.tar.zst` *(install with `sudo pacman -U photon-bin-*.pkg.tar.zst`)*
+
+            On first launch, Photon checks for **Sunshine** and **Moonlight** automatically and offers a one-click installer prompt for your OS if either is missing.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
           uploadWorkflowArtifacts: true
           includeDebug: false
+
+  # Native Arch Linux / CachyOS package (.pkg.tar.zst)
+  build-arch:
+    runs-on: ubuntu-22.04
+    container:
+      image: archlinux:latest
+    needs: [build-tauri]
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git rust nodejs npm \
+            webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg openssl pipewire \
+            sudo
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare sidecar binary placeholders
+        run: |
+          mkdir -p src-tauri/binaries
+          for bin in sunshine moonlight; do
+            target="src-tauri/binaries/${bin}-x86_64-unknown-linux-gnu"
+            if [ ! -f "$target" ]; then
+              printf '#!/bin/sh\necho "Install %s via Photon setup wizard or pacman/paru." >&2\nexit 1\n' "$bin" > "$target"
+              chmod +x "$target"
+            fi
+          done
+
+      - name: Build Photon release binary
+        run: |
+          npm ci
+          npx tauri build --no-bundle
+
+      - name: Package .pkg.tar.zst for Arch Linux & CachyOS
+        run: |
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          cp src-tauri/target/release/photon packaging/arch/photon
+          cp src-tauri/icons/icon.png packaging/arch/icon.png
+          su - builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg -f --nodeps"
+          ls -la packaging/arch/*.pkg.tar.zst
+
+      - name: Upload Arch / CachyOS package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: photon-arch-cachyos
+          path: packaging/arch/*.pkg.tar.zst
+
+      - name: Attach Arch / CachyOS package to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.create_release == true
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.0' }}
+          files: packaging/arch/*.pkg.tar.zst

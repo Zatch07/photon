@@ -1,0 +1,26 @@
+post_install() {
+  echo ""
+  echo "==> Photon installed!"
+  echo ""
+  echo "    Checking streaming engines (Sunshine & Moonlight):"
+  if command -v sunshine >/dev/null 2>&1; then
+    echo "      [OK] sunshine found"
+  else
+    echo "      [MISSING] sunshine (host engine)"
+  fi
+  if command -v moonlight-qt >/dev/null 2>&1 || command -v moonlight >/dev/null 2>&1; then
+    echo "      [OK] moonlight found"
+  else
+    echo "      [MISSING] moonlight-qt (client engine)"
+  fi
+  echo ""
+  echo "    Install missing engines automatically on first launch inside Photon,"
+  echo "    or run now:"
+  echo "      CachyOS:     sudo pacman -S --needed sunshine moonlight-qt"
+  echo "      Arch Linux:  sudo pacman -S --needed moonlight-qt && paru -S --needed sunshine"
+  echo ""
+}
+
+post_upgrade() {
+  post_install
+}
