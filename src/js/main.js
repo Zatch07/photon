@@ -26,6 +26,7 @@ function updateTopbar() {
 
   clientBtn?.classList.toggle("active", store.mode === "client");
   hostBtn?.classList.toggle("active", store.mode === "host");
+  document.body.dataset.mode = store.mode;
 }
 
 function updateBadges() {

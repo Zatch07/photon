@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-shell = "2"
 tauri-plugin-notification = "2"
+window-vibrancy = "0.8"
 
 # P2P QUIC networking (verified against ../iroh v1.7.0)
 iroh = "1.7.0"

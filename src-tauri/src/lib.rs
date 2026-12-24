@@ -41,8 +41,30 @@ pub fn run() {
                 username = %identity.username,
                 endpoint_id = %identity.endpoint_id,
                 db = %db_path.display(),
-                "Photon Phase 4 initialized"
+                "Photon initialized"
             );
+
+            // Apply native OS acrylic / glass backdrop to the main window.
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "windows")]
+                {
+                    if let Err(err) =
+                        window_vibrancy::apply_acrylic(&window, Some((16, 15, 22, 128)))
+                    {
+                        tracing::debug!(%err, "Acrylic unsupported; falling back to Mica");
+                        let _ = window_vibrancy::apply_mica(&window, Some(true));
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = window_vibrancy::apply_vibrancy(
+                        &window,
+                        window_vibrancy::NSVisualEffectMaterial::HudWindow,
+                        None,
+                        None,
+                    );
+                }
+            }
 
             let state = AppState::new(storage);
             let storage_arc = Arc::clone(&state.storage);

@@ -1,0 +1,106 @@
+name: Build & Release Photon
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish installers to a GitHub Release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+            triple: x86_64-pc-windows-msvc
+            ext: ".exe"
+          - platform: ubuntu-22.04
+            args: ""
+            triple: x86_64-unknown-linux-gnu
+            ext: ""
+          - platform: macos-latest
+            args: ""
+            triple: aarch64-apple-darwin
+            ext: ""
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Prepare sidecar binary placeholders (replace with signed upstream binaries when bundling)
+        shell: bash
+        run: |
+          mkdir -p src-tauri/binaries
+          for bin in sunshine moonlight; do
+            target="src-tauri/binaries/${bin}-${{ matrix.triple }}${{ matrix.ext }}"
+            if [ ! -f "$target" ]; then
+              if [ "${{ matrix.platform }}" = "windows-latest" ]; then
+                echo 'fn main() { eprintln!("Install Sunshine/Moonlight and place it next to Photon."); std::process::exit(1); }' > /tmp/stub.rs
+                rustc /tmp/stub.rs -o "$target"
+              else
+                printf '#!/bin/sh\necho "Install %s and place it in Photon binaries directory." >&2\nexit 1\n' "$bin" > "$target"
+                chmod +x "$target"
+              fi
+            fi
+          done
+
+      - name: Run Clippy lint check
+        working-directory: src-tauri
+        run: cargo clippy --all-targets
+
+      - name: Build Tauri installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: "Photon ${{ github.ref_name }}"
+          releaseBody: "Download the installer for your OS below (Windows `.msi`/`.exe`, macOS `.dmg`, Linux `.AppImage`/`.deb`)."
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
+          uploadWorkflowArtifacts: true
+          includeDebug: false

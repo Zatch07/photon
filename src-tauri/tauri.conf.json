@@ -10,13 +10,15 @@
     "withGlobalTauri": true,
     "windows": [
       {
+        "label": "main",
         "title": "Photon — P2P Game Streaming",
-        "width": 1080,
-        "height": 720,
+        "width": 1100,
+        "height": 740,
         "minWidth": 820,
         "minHeight": 560,
         "center": true,
-        "resizable": true
+        "resizable": true,
+        "transparent": true
       }
     ],
     "security": {
@@ -32,7 +34,8 @@
     ],
     "icon": [
       "icons/icon.png",
-      "icons/icon.ico"
+      "icons/icon.ico",
+      "icons/icon.icns"
     ]
   }
 }
