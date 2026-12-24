@@ -23,6 +23,8 @@ pub const SUNSHINE_API_USER: &str = "photon";
 const SUNSHINE_CONF_FILE: &str = "sunshine.conf";
 const SUNSHINE_CREDS_FILE: &str = "sunshine_creds.json";
 const SUNSHINE_STATE_CREDS_FILE: &str = "sunshine_state_creds.json";
+const SUNSHINE_STATE_FILE: &str = "sunshine_state.json";
+const SUNSHINE_LOG_FILE: &str = "sunshine.log";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SunshineCredentials {
@@ -43,12 +45,15 @@ struct PendingPairing {
 }
 
 /// Generates a localhost-bound Sunshine configuration applying the Host's
-/// per-session input permissions, streaming presets, and optional PipeWire sink.
+/// per-session input permissions, streaming presets, writable state/log paths,
+/// and optional PipeWire sink.
 pub fn render_sunshine_config(
     permissions: InputPermissions,
     streaming: &StreamingSettings,
     virtual_sink: Option<&str>,
     credentials_file: &Path,
+    state_file: &Path,
+    log_file: &Path,
 ) -> String {
     let mut lines = vec![
         "bind_address = 127.0.0.1".to_owned(),
@@ -58,7 +63,9 @@ pub fn render_sunshine_config(
         format!("mouse = {}", bool_flag(permissions.mouse)),
         format!("max_bitrate = {}", streaming.bitrate_kbps),
         "stream_audio = enabled".to_owned(),
+        format!("file_state = {}", state_file.display()),
         format!("credentials_file = {}", credentials_file.display()),
+        format!("log_file = {}", log_file.display()),
     ];
 
     if let Some(sink) = virtual_sink.filter(|s| !s.trim().is_empty()) {
@@ -79,9 +86,18 @@ pub fn prepare_sunshine_files(
 
     let creds = load_or_create_creds(runtime_dir)?;
     let state_creds_path = runtime_dir.join(SUNSHINE_STATE_CREDS_FILE);
+    let state_path = runtime_dir.join(SUNSHINE_STATE_FILE);
+    let log_path = runtime_dir.join(SUNSHINE_LOG_FILE);
     let conf_path = runtime_dir.join(SUNSHINE_CONF_FILE);
 
-    let conf = render_sunshine_config(permissions, streaming, virtual_sink, &state_creds_path);
+    let conf = render_sunshine_config(
+        permissions,
+        streaming,
+        virtual_sink,
+        &state_creds_path,
+        &state_path,
+        &log_path,
+    );
     std::fs::write(&conf_path, conf)?;
 
     Ok((conf_path, creds))

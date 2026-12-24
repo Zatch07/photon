@@ -104,9 +104,15 @@ impl SidecarManager {
 
         let conf_arg = conf_path.to_string_lossy().to_string();
         let proc = if let Some(system_bin) = deps::find_sunshine() {
-            tracing::info!(bin = %system_bin.display(), conf = %conf_arg, "Spawning system Sunshine");
+            let bin_dir = system_bin.parent().map(PathBuf::from);
+            tracing::info!(bin = %system_bin.display(), cwd = ?bin_dir, conf = %conf_arg, "Spawning system Sunshine");
             seed_system_sunshine_creds(&system_bin, &conf_arg, &creds);
-            let mut child = std::process::Command::new(&system_bin)
+            let mut cmd = std::process::Command::new(&system_bin);
+            // Sunshine loads relative assets (e.g. DirectX shaders) from its install directory.
+            if let Some(dir) = bin_dir {
+                cmd.current_dir(dir);
+            }
+            let mut child = cmd
                 .arg(&conf_arg)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -313,7 +319,11 @@ fn seed_system_sunshine_creds(
     conf_arg: &str,
     creds: &sunshine::SunshineCredentials,
 ) {
-    match std::process::Command::new(bin)
+    let mut cmd = std::process::Command::new(bin);
+    if let Some(dir) = bin.parent() {
+        cmd.current_dir(dir);
+    }
+    match cmd
         .args([conf_arg, "--creds", &creds.username, &creds.password])
         .output()
     {
@@ -333,7 +343,11 @@ fn seed_system_sunshine_creds(
         }
     }
 
-    match std::process::Command::new(bin)
+    let mut fallback_cmd = std::process::Command::new(bin);
+    if let Some(dir) = bin.parent() {
+        fallback_cmd.current_dir(dir);
+    }
+    match fallback_cmd
         .args(["creds", &creds.username, &creds.password])
         .output()
     {
