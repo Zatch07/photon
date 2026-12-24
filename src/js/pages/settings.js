@@ -1,0 +1,224 @@
+import { api } from "../api.js";
+import { escapeHtml, showToast, store } from "../state.js";
+
+const RESOLUTIONS = [
+  { label: "1280 × 720 (720p)", width: 1280, height: 720 },
+  { label: "1920 × 1080 (1080p)", width: 1920, height: 1080 },
+  { label: "2560 × 1440 (1440p)", width: 2560, height: 1440 },
+  { label: "3840 × 2160 (4K)", width: 3840, height: 2160 },
+];
+
+const FPS_OPTIONS = [30, 60, 120, 144];
+
+/**
+ * Settings page: Profile, Networking (Custom Relay URL), Streaming presets,
+ * and Linux PipeWire App Audio Muting exclusions.
+ */
+export function renderSettings(root, { rerender, updateTopbar }) {
+  const s = store.settings;
+  const currentRes = `${s.streaming.resolution.width}x${s.streaming.resolution.height}`;
+  const excludedSet = new Set(s.excludedAudioApps || []);
+
+  // Merge live PipeWire streams (Phase 4) with any pre-saved exclusion names.
+  const combinedApps = new Map();
+  for (const app of store.audioApps || []) {
+    combinedApps.set(app.name, { name: app.name, meta: app.binary || "PipeWire stream", excluded: excludedSet.has(app.name) });
+  }
+  for (const name of excludedSet) {
+    if (!combinedApps.has(name)) {
+      combinedApps.set(name, { name, meta: "Saved exclusion rule", excluded: true });
+    }
+  }
+  const appRows = Array.from(combinedApps.values());
+
+  root.innerHTML = `
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">Settings</h1>
+        <p class="page-subtitle">Configure your profile, relay override, streaming quality, and audio capture exclusions.</p>
+      </div>
+    </div>
+
+    <form id="settings-form">
+      <section class="card">
+        <h2 class="card-title">Profile</h2>
+        <p class="card-desc">Auto-initialized from your PC hostname on first launch.</p>
+        <div class="form-grid">
+          <div class="field">
+            <label for="setting-username">Display Username</label>
+            <input
+              id="setting-username"
+              class="input"
+              type="text"
+              value="${escapeHtml(s.username)}"
+              maxlength="48"
+              required
+            />
+          </div>
+          <div class="field">
+            <label>Permanent EndpointId</label>
+            <input class="input mono" type="text" value="${escapeHtml(store.identity.endpointId)}" readonly />
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Networking (iroh)</h2>
+        <p class="card-desc">Uses <code>presets::N0</code> public relays and UDP hole-punching by default.</p>
+        <div class="field">
+          <label for="setting-relay">Custom Relay URL (optional)</label>
+          <input
+            id="setting-relay"
+            class="input mono"
+            type="url"
+            placeholder="https://relay.example.com (leave blank for default N0 relays)"
+            value="${escapeHtml(s.customRelayUrl || "")}"
+          />
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Streaming Presets</h2>
+        <p class="card-desc">Applied to Sunshine (Host max bitrate) and Moonlight CLI flags (Client).</p>
+        <div class="form-grid">
+          <div class="field">
+            <label for="setting-bitrate">Bitrate (kbps)</label>
+            <input
+              id="setting-bitrate"
+              class="input"
+              type="number"
+              min="1000"
+              max="150000"
+              step="1000"
+              value="${escapeHtml(s.streaming.bitrateKbps)}"
+            />
+          </div>
+          <div class="field">
+            <label for="setting-resolution">Resolution</label>
+            <select id="setting-resolution" class="select">
+              ${RESOLUTIONS.map((r) => {
+                const value = `${r.width}x${r.height}`;
+                return `<option value="${value}" ${value === currentRes ? "selected" : ""}>${r.label}</option>`;
+              }).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="setting-fps">Frame Rate (FPS)</label>
+            <select id="setting-fps" class="select">
+              ${FPS_OPTIONS.map(
+                (fps) =>
+                  `<option value="${fps}" ${Number(s.streaming.fps) === fps ? "selected" : ""}>${fps} FPS</option>`
+              ).join("")}
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <div style="display: flex; justify-content: flex-end; margin-bottom: 18px;">
+        <button class="btn btn-primary" type="submit">Save Settings</button>
+      </div>
+    </form>
+
+    <section class="card">
+      <h2 class="card-title">App Audio Muting (Linux PipeWire)</h2>
+      <p class="card-desc">
+        Exclude voice apps (e.g. Discord) from Sunshine's virtual capture sink so friends don't hear echo.
+        Live PipeWire stream discovery via <code>pw-dump</code> is wired in Phase 4.
+      </p>
+
+      <div class="form-row" style="margin-bottom: 12px;">
+        <input
+          id="audio-app-input"
+          class="input"
+          type="text"
+          style="flex: 1;"
+          placeholder="Pre-add app name to exclude (e.g. Discord)"
+        />
+        <button id="add-audio-app-btn" class="btn btn-secondary" type="button">Add Exclusion</button>
+      </div>
+
+      ${
+        appRows.length === 0
+          ? `<div class="list-item-sub">No active PipeWire streams detected or exclusions configured.</div>`
+          : `<div class="list">
+               ${appRows
+                 .map(
+                   (app) => `
+                   <label class="checkbox-row">
+                     <input
+                       type="checkbox"
+                       class="audio-exclude-toggle"
+                       data-app="${escapeHtml(app.name)}"
+                       ${app.excluded ? "checked" : ""}
+                     />
+                     <div class="list-item-info">
+                       <span class="list-item-title">${escapeHtml(app.name)}</span>
+                       <span class="list-item-sub">${escapeHtml(app.meta)}</span>
+                     </div>
+                   </label>`
+                 )
+                 .join("")}
+             </div>`
+      }
+    </section>
+  `;
+
+  root.querySelector("#settings-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = root.querySelector("#setting-username").value.trim();
+    const relay = root.querySelector("#setting-relay").value.trim();
+    const bitrateKbps = Number(root.querySelector("#setting-bitrate").value) || 20000;
+    const [widthStr, heightStr] = root.querySelector("#setting-resolution").value.split("x");
+    const fps = Number(root.querySelector("#setting-fps").value) || 60;
+
+    try {
+      const updated = await api.updateSettings({
+        username,
+        customRelayUrl: relay || null,
+        streaming: {
+          bitrateKbps,
+          resolution: { width: Number(widthStr), height: Number(heightStr) },
+          fps,
+        },
+        excludedAudioApps: store.settings.excludedAudioApps,
+        defaultMode: store.mode,
+      });
+      store.settings = updated;
+      store.identity.username = updated.username;
+      updateTopbar();
+      showToast("Settings saved.", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  });
+
+  root.querySelector("#add-audio-app-btn")?.addEventListener("click", async () => {
+    const input = root.querySelector("#audio-app-input");
+    const appName = input.value.trim();
+    if (!appName) return;
+    try {
+      store.settings.excludedAudioApps = await api.setAudioAppExcluded(appName, true);
+      showToast(`Excluded "${appName}" from capture.`, "success");
+      rerender();
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  });
+
+  root.querySelectorAll(".audio-exclude-toggle").forEach((checkbox) => {
+    checkbox.addEventListener("change", async () => {
+      const appName = checkbox.getAttribute("data-app");
+      try {
+        store.settings.excludedAudioApps = await api.setAudioAppExcluded(appName, checkbox.checked);
+        showToast(
+          checkbox.checked
+            ? `Excluded "${appName}" from capture.`
+            : `Re-enabled "${appName}" in capture.`
+        );
+        rerender();
+      } catch (err) {
+        showToast(String(err), "error");
+      }
+    });
+  });
+}

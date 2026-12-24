@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+
+# Sidecar binaries (platform-specific, do not commit large binaries)
+src-tauri/binaries/sunshine-*
+src-tauri/binaries/moonlight-*
+
+# Local runtime state & databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

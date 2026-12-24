@@ -1,0 +1,171 @@
+use serde::{Deserialize, Serialize};
+
+/// Active operating role for the local device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AppMode {
+    Host,
+    #[default]
+    Client,
+}
+
+/// Public identity exposed to the frontend and exchanged with friends.
+/// The underlying `iroh::SecretKey` is never serialized over IPC.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityInfo {
+    pub endpoint_id: String,
+    pub username: String,
+}
+
+/// Live presence state for a saved friend (populated in Phase 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PresenceStatus {
+    Online,
+    #[default]
+    Offline,
+}
+
+/// A permanently saved, whitelisted friend.
+/// Only entries in this list are displayed on the Dashboard and permitted to
+/// initiate session requests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Friend {
+    pub endpoint_id: String,
+    pub username: String,
+    pub status: PresenceStatus,
+    pub added_at: String,
+    pub last_seen_at: Option<String>,
+}
+
+/// Direction of a pending friend request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestDirection {
+    Incoming,
+    Outgoing,
+}
+
+/// Lifecycle state of a friend request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestState {
+    Pending,
+    Accepted,
+    Rejected,
+}
+
+/// Stored incoming or outgoing friend request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendRequestRecord {
+    pub endpoint_id: String,
+    pub username: String,
+    pub direction: RequestDirection,
+    pub state: RequestState,
+    pub created_at: String,
+}
+
+/// Per-session input permissions granted by the Host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputPermissions {
+    pub gamepad: bool,
+    pub mouse: bool,
+    pub keyboard: bool,
+}
+
+impl Default for InputPermissions {
+    fn default() -> Self {
+        Self {
+            gamepad: true,
+            mouse: true,
+            keyboard: true,
+        }
+    }
+}
+
+/// Supported video resolution presets passed to Sunshine / Moonlight.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolutionPreset {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for ResolutionPreset {
+    fn default() -> Self {
+        Self {
+            width: 1920,
+            height: 1080,
+        }
+    }
+}
+
+/// Streaming quality presets configured in Settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamingSettings {
+    /// Target video bitrate in kbps (e.g. 20_000 = 20 Mbps).
+    pub bitrate_kbps: u32,
+    pub resolution: ResolutionPreset,
+    pub fps: u32,
+}
+
+impl Default for StreamingSettings {
+    fn default() -> Self {
+        Self {
+            bitrate_kbps: 20_000,
+            resolution: ResolutionPreset::default(),
+            fps: 60,
+        }
+    }
+}
+
+/// Persisted user settings returned to and updated by the Settings page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub username: String,
+    /// Optional self-hosted `iroh-relay` URL override. `None` uses `presets::N0`.
+    pub custom_relay_url: Option<String>,
+    pub streaming: StreamingSettings,
+    /// PipeWire application names / node names excluded from host audio capture.
+    pub excluded_audio_apps: Vec<String>,
+    pub default_mode: AppMode,
+}
+
+/// A running Linux PipeWire audio stream shown in Settings -> App Audio Muting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioAppStream {
+    pub id: String,
+    pub name: String,
+    pub binary: Option<String>,
+    pub excluded: bool,
+}
+
+/// Snapshot sent to the frontend on initial boot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapPayload {
+    pub identity: IdentityInfo,
+    pub mode: AppMode,
+    pub settings: AppSettings,
+    pub friends: Vec<Friend>,
+    pub friend_requests: Vec<FriendRequestRecord>,
+    pub network_ready: bool,
+}
+
+/// Incoming session request payload shown in the Host approval modal (Phase 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingSessionPrompt {
+    pub session_id: String,
+    pub peer_endpoint_id: String,
+    pub peer_username: String,
+    pub requested_mode: AppMode,
+    pub suggested_permissions: InputPermissions,
+}

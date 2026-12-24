@@ -1,0 +1,14 @@
+{
+  "name": "photon",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lightweight P2P game streaming desktop app combining iroh, Sunshine, and Moonlight",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

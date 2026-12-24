@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Photon — P2P Game Streaming</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">◆</span>
+          <span class="brand-name">Photon</span>
+          <span id="network-badge" class="badge badge-muted">Local Shell</span>
+        </div>
+
+        <div class="topbar-center">
+          <div class="mode-toggle" role="group" aria-label="Operating mode">
+            <button id="mode-client-btn" class="mode-btn" type="button" data-mode="client">
+              Client
+            </button>
+            <button id="mode-host-btn" class="mode-btn" type="button" data-mode="host">
+              Host
+            </button>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <span id="topbar-username" class="username-pill" title="Current display username">…</span>
+          <button id="copy-code-btn" class="btn btn-secondary btn-sm" type="button">
+            Copy My Friend Code
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Body -->
+      <div class="workspace">
+        <nav class="sidebar" aria-label="Primary navigation">
+          <button class="nav-item active" type="button" data-route="dashboard">
+            <span class="nav-label">Dashboard</span>
+          </button>
+          <button class="nav-item" type="button" data-route="friends">
+            <span class="nav-label">Friends</span>
+            <span id="requests-badge" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" type="button" data-route="settings">
+            <span class="nav-label">Settings</span>
+          </button>
+
+          <div class="sidebar-footer">
+            <div class="id-caption">Your EndpointId</div>
+            <div id="sidebar-endpoint-id" class="id-preview mono" title="Click Copy My Friend Code to copy">—</div>
+          </div>
+        </nav>
+
+        <main id="page-root" class="content" aria-live="polite"></main>
+      </div>
+    </div>
+
+    <!-- Incoming Session Request Modal (Host) -->
+    <div id="modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="session-modal-title"></div>
+
+    <!-- Toast Notifications -->
+    <div id="toast-container" class="toast-container" aria-live="assertive"></div>
+
+    <script type="module" src="./js/main.js"></script>
+  </body>
+</html>

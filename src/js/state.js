@@ -1,0 +1,49 @@
+// Minimal reactive in-memory state store synchronized with SQLite via Tauri IPC.
+export const store = {
+  route: "dashboard",
+  identity: { endpointId: "", username: "" },
+  mode: "client",
+  networkReady: false,
+  settings: {
+    username: "",
+    customRelayUrl: null,
+    streaming: {
+      bitrateKbps: 20000,
+      resolution: { width: 1920, height: 1080 },
+      fps: 60,
+    },
+    excludedAudioApps: [],
+    defaultMode: "client",
+  },
+  friends: [],
+  friendRequests: [],
+  audioApps: [],
+};
+
+export function shortId(id) {
+  if (!id || id.length <= 16) return id || "—";
+  return `${id.slice(0, 8)}…${id.slice(-6)}`;
+}
+
+export function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+export function showToast(message, kind = "info") {
+  const container = document.getElementById("toast-container");
+  if (!container) return;
+
+  const toast = document.createElement("div");
+  toast.className = `toast ${kind}`;
+  toast.textContent = message;
+  container.appendChild(toast);
+
+  window.setTimeout(() => {
+    toast.remove();
+  }, 3200);
+}
