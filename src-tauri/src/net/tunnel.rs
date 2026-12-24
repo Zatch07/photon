@@ -288,9 +288,14 @@ pub async fn start_client_tunnel(
     // 1. Bind local TCP listeners for Moonlight -> Host Sunshine TCP ports.
     for &port in SUNSHINE_TCP_PORTS {
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let listener = TcpListener::bind(addr)
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to bind local TCP {port}: {e}")))?;
+        let listener = TcpListener::bind(addr).await.map_err(|e| {
+            let hint = if matches!(e.kind(), std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied) {
+                " (Is a background Sunshine service already running on this PC? Stop it before connecting as Client.)"
+            } else {
+                ""
+            };
+            AppError::Internal(format!("Failed to bind local TCP {port}: {e}{hint}"))
+        })?;
 
         let conn_clone = connection.clone();
         let join = tokio::spawn(async move {
@@ -328,9 +333,14 @@ pub async fn start_client_tunnel(
         let mut map = HashMap::new();
         for &port in SUNSHINE_UDP_PORTS {
             let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            let sock = UdpSocket::bind(addr)
-                .await
-                .map_err(|e| AppError::Internal(format!("Failed to bind local UDP {port}: {e}")))?;
+            let sock = UdpSocket::bind(addr).await.map_err(|e| {
+                let hint = if matches!(e.kind(), std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied) {
+                    " (Is a background Sunshine service already running on this PC? Stop it before connecting as Client.)"
+                } else {
+                    ""
+                };
+                AppError::Internal(format!("Failed to bind local UDP {port}: {e}{hint}"))
+            })?;
             map.insert(port, Arc::new(sock));
         }
         Arc::new(map)

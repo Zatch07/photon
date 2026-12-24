@@ -174,28 +174,42 @@ impl SidecarManager {
             tracing::info!(bin = %system_bin.display(), "Spawning system Moonlight");
             if let Some(pin) = pairing_pin.filter(|p| !p.trim().is_empty()) {
                 let pair_args = moonlight::pair_args(pin.trim());
-                tracing::info!(args = ?pair_args, "Running moonlight pair");
-                match tokio::process::Command::new(&system_bin)
-                    .args(&pair_args)
-                    .output()
-                    .await
-                {
-                    Ok(out) => {
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        let stderr = String::from_utf8_lossy(&out.stderr);
-                        if !stdout.trim().is_empty() {
-                            record_process_line("moonlight", "INFO", stdout.trim());
+                // Retry pairing up to 3 times so cold-starting Sunshine has time to bind :47984/:47990.
+                for attempt in 1..=3u8 {
+                    tracing::info!(attempt, args = ?pair_args, "Running moonlight pair");
+                    match tokio::process::Command::new(&system_bin)
+                        .args(&pair_args)
+                        .output()
+                        .await
+                    {
+                        Ok(out) => {
+                            let stdout = String::from_utf8_lossy(&out.stdout);
+                            let stderr = String::from_utf8_lossy(&out.stderr);
+                            if !stdout.trim().is_empty() {
+                                record_process_line("moonlight", "INFO", stdout.trim());
+                            }
+                            if !stderr.trim().is_empty() {
+                                record_process_line(
+                                    "moonlight",
+                                    if out.status.success() { "INFO" } else { "WARN" },
+                                    stderr.trim(),
+                                );
+                            }
+                            tracing::info!(attempt, code = ?out.status.code(), "moonlight pair exited");
+                            if out.status.success() {
+                                break;
+                            }
                         }
-                        if !stderr.trim().is_empty() {
-                            record_process_line("moonlight", if out.status.success() { "INFO" } else { "WARN" }, stderr.trim());
+                        Err(err) => {
+                            tracing::warn!(attempt, %err, "moonlight pair failed to execute");
                         }
-                        tracing::info!(code = ?out.status.code(), "moonlight pair exited");
                     }
-                    Err(err) => {
-                        tracing::warn!(%err, "moonlight pair failed to execute");
+                    if attempt < 3 {
+                        tokio::time::sleep(Duration::from_millis(1800)).await;
                     }
                 }
             }
+            tracing::info!(args = ?stream_args, "Running moonlight stream");
             let mut child = std::process::Command::new(&system_bin)
                 .args(&stream_args)
                 .stdout(Stdio::piped())

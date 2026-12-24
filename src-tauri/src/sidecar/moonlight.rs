@@ -4,6 +4,9 @@ use crate::models::StreamingSettings;
 
 pub const TUNNEL_HOST: &str = "127.0.0.1";
 pub const DEFAULT_APP_NAME: &str = "Desktop";
+/// Keeps Moonlight RTP video packets cleanly under iroh QUIC `max_datagram_size()`.
+/// Verified minimum in `../moonlight-qt/app/cli/commandlineparser.cpp` is 1024.
+pub const QUIC_SAFE_PACKET_SIZE: u32 = 1024;
 
 /// Builds arguments for `moonlight pair 127.0.0.1 --pin <4-digit>`.
 pub fn pair_args(pin: &str) -> Vec<String> {
@@ -15,7 +18,7 @@ pub fn pair_args(pin: &str) -> Vec<String> {
     ]
 }
 
-/// Builds arguments for `moonlight stream 127.0.0.1 "<app>" --resolution WxH --fps F --bitrate K`.
+/// Builds arguments for `moonlight stream 127.0.0.1 "<app>" --resolution WxH --fps F --bitrate K --packet-size 1024`.
 pub fn stream_args(app_name: &str, streaming: &StreamingSettings) -> Vec<String> {
     vec![
         "stream".to_owned(),
@@ -30,5 +33,7 @@ pub fn stream_args(app_name: &str, streaming: &StreamingSettings) -> Vec<String>
         streaming.fps.to_string(),
         "--bitrate".to_owned(),
         streaming.bitrate_kbps.to_string(),
+        "--packet-size".to_owned(),
+        QUIC_SAFE_PACKET_SIZE.to_string(),
     ]
 }
