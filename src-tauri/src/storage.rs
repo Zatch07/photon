@@ -12,6 +12,9 @@ use crate::models::{
     RequestDirection, RequestState, ResolutionPreset, StreamingSettings,
 };
 
+/// Maximum number of pending incoming friend requests allowed at once.
+const MAX_PENDING_INCOMING_REQUESTS: i64 = 50;
+
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS identity (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
@@ -68,6 +71,7 @@ impl Storage {
         }
 
         let conn = Connection::open(path)?;
+        restrict_file_permissions(path);
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA_SQL)?;
@@ -468,6 +472,29 @@ impl Storage {
         let username = sanitize_username(raw_username, &endpoint_id);
         let now = Utc::now().to_rfc3339();
         let conn = self.lock_conn()?;
+
+        // Allow updating an existing pending request from the same peer, otherwise cap total pending incoming.
+        let already_exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM friend_requests WHERE endpoint_id = ?1 AND direction = 'incoming' AND state = 'pending'",
+                params![endpoint_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        if already_exists.is_none() {
+            let pending_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM friend_requests WHERE direction = 'incoming' AND state = 'pending'",
+                [],
+                |r| r.get(0),
+            )?;
+            if pending_count >= MAX_PENDING_INCOMING_REQUESTS {
+                return Err(AppError::Conflict(
+                    "Pending incoming friend request limit reached".into(),
+                ));
+            }
+        }
+
         conn.execute(
             "INSERT INTO friend_requests (endpoint_id, username, direction, state, created_at)
              VALUES (?1, ?2, 'incoming', 'pending', ?3)
@@ -668,3 +695,17 @@ fn parse_request_state(value: &str) -> RequestState {
         _ => RequestState::Pending,
     }
 }
+
+/// Restricts sensitive local files (`photon.db`) to owner read/write (`0600`) on Unix.
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o600);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_file_permissions(_path: &Path) {}

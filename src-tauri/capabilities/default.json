@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop capabilities for Photon (core, sidecar shell, notifications)",
+  "description": "Least-privilege desktop capabilities for Photon (window controls and notifications only; sidecars are spawned solely from the Rust backend).",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -9,37 +9,6 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
     "core:window:allow-start-dragging",
-    "notification:default",
-    {
-      "identifier": "shell:allow-execute",
-      "allow": [
-        {
-          "name": "binaries/sunshine",
-          "sidecar": true,
-          "args": true
-        },
-        {
-          "name": "binaries/moonlight",
-          "sidecar": true,
-          "args": true
-        }
-      ]
-    },
-    {
-      "identifier": "shell:allow-spawn",
-      "allow": [
-        {
-          "name": "binaries/sunshine",
-          "sidecar": true,
-          "args": true
-        },
-        {
-          "name": "binaries/moonlight",
-          "sidecar": true,
-          "args": true
-        }
-      ]
-    },
-    "shell:allow-kill"
+    "notification:default"
   ]
 }

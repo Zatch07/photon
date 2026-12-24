@@ -38,6 +38,8 @@ struct PendingPairingsResponse {
 #[derive(Debug, Deserialize)]
 struct PendingPairing {
     id: String,
+    #[serde(default)]
+    address: Option<String>,
 }
 
 /// Generates a localhost-bound Sunshine configuration applying the Host's
@@ -161,7 +163,14 @@ pub async fn auto_approve_pairing(
             .await
         {
             if let Ok(parsed) = resp.json::<PendingPairingsResponse>().await {
-                if let Some(pending) = parsed.pairings.into_iter().next() {
+                // Only auto-approve pairings arriving over the local 127.0.0.1 iroh tunnel.
+                let pending = parsed.pairings.into_iter().find(|p| {
+                    p.address
+                        .as_deref()
+                        .map(is_loopback_addr)
+                        .unwrap_or(true)
+                });
+                if let Some(pending) = pending {
                     let body = serde_json::json!({
                         "pairing_id": pending.id,
                         "pin": pin,
@@ -213,8 +222,31 @@ fn load_or_create_creds(runtime_dir: &Path) -> AppResult<SunshineCredentials> {
     };
     let json = serde_json::to_string_pretty(&creds)?;
     std::fs::write(&path, json)?;
+    restrict_creds_permissions(&path);
     Ok(creds)
 }
+
+fn is_loopback_addr(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    trimmed == "127.0.0.1"
+        || trimmed == "::1"
+        || trimmed == "::ffff:127.0.0.1"
+        || trimmed == "localhost"
+        || trimmed.starts_with("127.")
+}
+
+#[cfg(unix)]
+fn restrict_creds_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o600);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_creds_permissions(_path: &Path) {}
 
 fn bool_flag(enabled: bool) -> &'static str {
     if enabled {
