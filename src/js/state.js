@@ -35,13 +35,13 @@ export function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
-/** Attaches mouse-tracking specular spotlight coordinates to glass cards. */
+/** Attaches cursor-reactive specular lens glint coordinates to liquid glass surfaces. */
 export function attachCardSpotlight(root) {
-  root.querySelectorAll(".friend-card").forEach((card) => {
-    card.addEventListener("pointermove", (e) => {
-      const rect = card.getBoundingClientRect();
-      card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-      card.style.setProperty("--my", `${e.clientY - rect.top}px`);
+  root.querySelectorAll(".hero-card, .card, .friend-card, .empty-state").forEach((panel) => {
+    panel.addEventListener("pointermove", (e) => {
+      const rect = panel.getBoundingClientRect();
+      panel.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+      panel.style.setProperty("--my", `${e.clientY - rect.top}px`);
     });
   });
 }

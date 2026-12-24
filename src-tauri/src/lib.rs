@@ -49,7 +49,7 @@ pub fn run() {
                 #[cfg(target_os = "windows")]
                 {
                     if let Err(err) =
-                        window_vibrancy::apply_acrylic(&window, Some((16, 15, 22, 128)))
+                        window_vibrancy::apply_acrylic(&window, Some((12, 11, 18, 82)))
                     {
                         tracing::debug!(%err, "Acrylic unsupported; falling back to Mica");
                         let _ = window_vibrancy::apply_mica(&window, Some(true));

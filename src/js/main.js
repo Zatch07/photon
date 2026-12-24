@@ -3,7 +3,7 @@ import { openSessionModal } from "./components/session-modal.js";
 import { renderDashboard } from "./pages/dashboard.js";
 import { renderFriends } from "./pages/friends.js";
 import { renderSettings } from "./pages/settings.js";
-import { shortId, showToast, store } from "./state.js";
+import { attachCardSpotlight, shortId, showToast, store } from "./state.js";
 
 const pageRoot = document.getElementById("page-root");
 const ROUTE_INDEX = { dashboard: 0, friends: 1, settings: 2 };
@@ -71,6 +71,7 @@ async function renderCurrentPage(animate = false) {
 
   if (store.route === "friends") {
     renderFriends(pageRoot, ctx);
+    attachCardSpotlight(pageRoot);
   } else if (store.route === "settings") {
     try {
       store.audioApps = await api.listAudioApps();
@@ -78,6 +79,7 @@ async function renderCurrentPage(animate = false) {
       store.audioApps = [];
     }
     renderSettings(pageRoot, ctx);
+    attachCardSpotlight(pageRoot);
   } else {
     renderDashboard(pageRoot, ctx);
   }

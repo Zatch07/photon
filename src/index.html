@@ -7,7 +7,18 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body data-mode="client">
-    <!-- Living Ambient Aurora Backdrop (behind acrylic glass panels) -->
+    <!-- Subtle SVG optical distortion filter for Liquid Glass refraction -->
+    <svg class="svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
+      <defs>
+        <filter id="liquid-refract" x="-8%" y="-8%" width="116%" height="116%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.012 0.018" numOctaves="2" seed="7" result="noise" />
+          <feGaussianBlur in="noise" stdDeviation="2.5" result="smoothNoise" />
+          <feDisplacementMap in="SourceGraphic" in2="smoothNoise" scale="7" xChannelSelector="R" yChannelSelector="G" />
+        </filter>
+      </defs>
+    </svg>
+
+    <!-- Living Ambient Aurora Backdrop (refracted vividly through liquid glass) -->
     <div class="aurora-layer" aria-hidden="true">
       <div class="aurora-orb orb-1"></div>
       <div class="aurora-orb orb-2"></div>
