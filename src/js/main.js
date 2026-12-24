@@ -3,7 +3,7 @@ import { openSessionModal } from "./components/session-modal.js";
 import { renderDashboard } from "./pages/dashboard.js";
 import { renderFriends } from "./pages/friends.js";
 import { renderSettings } from "./pages/settings.js";
-import { attachCardSpotlight, shortId, showToast, store } from "./state.js";
+import { copyFriendCode, shortId, showToast, store } from "./state.js";
 
 const pageRoot = document.getElementById("page-root");
 const ROUTE_INDEX = { dashboard: 0, friends: 1, settings: 2 };
@@ -17,14 +17,14 @@ function updateTopbar() {
   const clientBtn = document.getElementById("mode-client-btn");
   const hostBtn = document.getElementById("mode-host-btn");
 
-  if (usernameEl) usernameEl.textContent = store.identity.username || "Unnamed PC";
+  if (usernameEl) usernameEl.textContent = store.identity.username || "local-pc";
   if (sidebarIdEl) {
     sidebarIdEl.textContent = shortId(store.identity.endpointId);
     sidebarIdEl.title = store.identity.endpointId || "";
   }
   if (networkBadge && networkBadgeText) {
-    networkBadgeText.textContent = store.networkReady ? "P2P Online" : "Starting P2P…";
-    networkBadge.className = store.networkReady ? "badge badge-online" : "badge badge-muted";
+    networkBadgeText.textContent = store.networkReady ? "P2P Online" : "Connecting…";
+    networkBadge.className = store.networkReady ? "badge badge-online" : "badge";
   }
 
   modeToggle?.setAttribute("data-active", store.mode);
@@ -37,8 +37,8 @@ function updateNavIndicator() {
   const indicator = document.getElementById("nav-indicator");
   if (!indicator) return;
   const idx = ROUTE_INDEX[store.route] ?? 0;
-  // Each nav button is 42px tall with a 6px gap.
-  indicator.style.transform = `translateY(${idx * 48}px)`;
+  // Each nav button is 36px tall with a 2px gap.
+  indicator.style.transform = `translateY(${idx * 38}px)`;
 }
 
 function updateBadges() {
@@ -64,14 +64,12 @@ async function renderCurrentPage(animate = false) {
 
   if (animate) {
     pageRoot.classList.remove("page-enter");
-    // Trigger reflow to restart entrance animation cleanly.
     void pageRoot.offsetWidth;
     pageRoot.classList.add("page-enter");
   }
 
   if (store.route === "friends") {
     renderFriends(pageRoot, ctx);
-    attachCardSpotlight(pageRoot);
   } else if (store.route === "settings") {
     try {
       store.audioApps = await api.listAudioApps();
@@ -79,13 +77,29 @@ async function renderCurrentPage(animate = false) {
       store.audioApps = [];
     }
     renderSettings(pageRoot, ctx);
-    attachCardSpotlight(pageRoot);
   } else {
     renderDashboard(pageRoot, ctx);
   }
 }
 
+function bindWindowControls() {
+  const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
+  if (!appWindow) return;
+
+  document.getElementById("win-min-btn")?.addEventListener("click", () => {
+    appWindow.minimize().catch(() => {});
+  });
+  document.getElementById("win-max-btn")?.addEventListener("click", () => {
+    appWindow.toggleMaximize().catch(() => {});
+  });
+  document.getElementById("win-close-btn")?.addEventListener("click", () => {
+    appWindow.close().catch(() => {});
+  });
+}
+
 function bindGlobalControls() {
+  bindWindowControls();
+
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
       navigate(btn.getAttribute("data-route"));
@@ -101,8 +115,7 @@ function bindGlobalControls() {
         updateTopbar();
         renderCurrentPage(false);
         showToast(
-          `Switched to ${store.mode === "host" ? "Host (Purple)" : "Client (Emerald)"} mode.`,
-          "success"
+          `Switched to ${store.mode === "host" ? "Host (Sunshine)" : "Client (Moonlight)"} mode.`
         );
       } catch (err) {
         showToast(String(err), "error");
@@ -113,23 +126,14 @@ function bindGlobalControls() {
   const copyBtn = document.getElementById("copy-code-btn");
   const copyLabel = copyBtn?.querySelector(".copy-label");
   copyBtn?.addEventListener("click", async () => {
-    const code = store.identity.endpointId;
-    if (!code) {
-      showToast("EndpointId is not ready yet.", "error");
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(code);
-      copyBtn.classList.add("copied");
-      if (copyLabel) copyLabel.textContent = "Copied!";
-      showToast("Friend Code (EndpointId) copied!", "success");
-      window.setTimeout(() => {
-        copyBtn.classList.remove("copied");
-        if (copyLabel) copyLabel.textContent = "Copy Friend Code";
-      }, 1700);
-    } catch {
-      window.prompt("Copy your Friend Code (EndpointId):", code);
-    }
+    const ok = await copyFriendCode();
+    if (!ok) return;
+    copyBtn.classList.add("copied");
+    if (copyLabel) copyLabel.textContent = "Copied";
+    window.setTimeout(() => {
+      copyBtn.classList.remove("copied");
+      if (copyLabel) copyLabel.textContent = "Copy Friend Code";
+    }, 1500);
   });
 }
 
@@ -165,7 +169,7 @@ async function subscribeBackendEvents() {
       store.friendRequests.unshift(req);
     }
     updateBadges();
-    showToast(`Friend request from ${req.username}!`, "success");
+    showToast(`Friend request from ${req.username}.`, "success");
     if (store.route === "friends") {
       renderCurrentPage(false);
     }
@@ -180,7 +184,7 @@ async function subscribeBackendEvents() {
       store.friends.push(friend);
     }
     updateBadges();
-    showToast(`${friend.username} accepted your friend request!`, "success");
+    showToast(`${friend.username} accepted your friend request.`, "success");
     if (store.route === "dashboard" || store.route === "friends") {
       renderCurrentPage(false);
     }

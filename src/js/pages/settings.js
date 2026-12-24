@@ -45,7 +45,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     </div>
 
     <form id="settings-form">
-      <section class="card stagger" style="--i: 0">
+      <section class="card">
         <h2 class="card-title">Profile</h2>
         <p class="card-desc">Auto-initialized from your PC hostname on first launch.</p>
         <div class="form-grid">
@@ -67,7 +67,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         </div>
       </section>
 
-      <section class="card stagger" style="--i: 1">
+      <section class="card">
         <h2 class="card-title">Networking (iroh)</h2>
         <p class="card-desc">Uses <code>presets::N0</code> public relays and UDP hole-punching by default.</p>
         <div class="field">
@@ -82,7 +82,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         </div>
       </section>
 
-      <section class="card stagger" style="--i: 2">
+      <section class="card">
         <h2 class="card-title">Streaming Presets</h2>
         <p class="card-desc">Applied to Sunshine (Host max bitrate) and Moonlight CLI flags (Client).</p>
         <div class="form-grid">
@@ -119,12 +119,12 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         </div>
       </section>
 
-      <div class="stagger" style="--i: 3; display: flex; justify-content: flex-end; margin-bottom: 18px;">
+      <div style="display: flex; justify-content: flex-end; margin-bottom: 16px;">
         <button class="btn btn-primary" type="submit">Save Settings</button>
       </div>
     </form>
 
-    <section class="card stagger" style="--i: 4">
+    <section class="card">
       <div class="session-banner-top" style="margin-bottom: 8px;">
         <div>
           <h2 class="card-title">App Audio Muting (Linux PipeWire)</h2>

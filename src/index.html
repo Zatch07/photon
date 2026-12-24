@@ -7,68 +7,34 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body data-mode="client">
-    <!-- Subtle SVG optical distortion filter for Liquid Glass refraction -->
-    <svg class="svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
-      <defs>
-        <filter id="liquid-refract" x="-8%" y="-8%" width="116%" height="116%">
-          <feTurbulence type="fractalNoise" baseFrequency="0.012 0.018" numOctaves="2" seed="7" result="noise" />
-          <feGaussianBlur in="noise" stdDeviation="2.5" result="smoothNoise" />
-          <feDisplacementMap in="SourceGraphic" in2="smoothNoise" scale="7" xChannelSelector="R" yChannelSelector="G" />
-        </filter>
-      </defs>
-    </svg>
-
-    <!-- Living Ambient Aurora Backdrop (refracted vividly through liquid glass) -->
-    <div class="aurora-layer" aria-hidden="true">
-      <div class="aurora-orb orb-1"></div>
-      <div class="aurora-orb orb-2"></div>
-      <div class="aurora-orb orb-3"></div>
-      <div class="aurora-grid"></div>
-    </div>
-
     <div class="app-shell">
-      <!-- Top Bar -->
-      <header class="topbar">
-        <div class="brand">
-          <div class="brand-logo" aria-hidden="true">
-            <svg viewBox="0 0 28 28" fill="none">
-              <defs>
-                <linearGradient id="photonGrad" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#c084fc" />
-                  <stop offset="100%" stop-color="#34d399" />
-                </linearGradient>
-              </defs>
-              <path d="M14 2L26 14L14 26L2 14L14 2Z" fill="url(#photonGrad)" />
-              <path d="M14 8.5L19.5 14L14 19.5L8.5 14L14 8.5Z" fill="rgba(16,15,24,0.88)" />
-            </svg>
+      <!-- Borderless Custom Title Bar / Top Navbar -->
+      <header class="topbar" data-tauri-drag-region>
+        <div class="topbar-left" data-tauri-drag-region>
+          <div class="brand">
+            <div class="brand-logo" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+                <path d="M12 2L21 12L12 22L3 12L12 2Z" />
+                <path d="M12 8L16 12L12 16L8 12L12 8Z" fill="currentColor" />
+              </svg>
+            </div>
+            <span class="brand-name">Photon</span>
           </div>
-          <span class="brand-name">Photon</span>
-          <span id="network-badge" class="badge badge-muted">
+          <span id="network-badge" class="badge">
             <span class="mini-pulse" aria-hidden="true"></span>
-            <span id="network-badge-text">Starting P2P…</span>
+            <span id="network-badge-text">Connecting…</span>
           </span>
         </div>
 
         <div class="topbar-center">
           <div id="mode-toggle" class="mode-toggle" role="group" aria-label="Operating mode" data-active="client">
             <div class="mode-thumb" aria-hidden="true"></div>
-            <button id="mode-client-btn" class="mode-btn active" type="button" data-mode="client">
-              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="2" y="4" width="20" height="14" rx="2" />
-                <path d="M8 21h8M12 18v3" />
-              </svg>
-              Client
-            </button>
-            <button id="mode-host-btn" class="mode-btn" type="button" data-mode="host">
-              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
-              </svg>
-              Host
-            </button>
+            <button id="mode-client-btn" class="mode-btn active" type="button" data-mode="client">Client</button>
+            <button id="mode-host-btn" class="mode-btn" type="button" data-mode="host">Host</button>
           </div>
         </div>
 
-        <div class="topbar-right">
+        <div class="topbar-right" data-tauri-drag-region>
           <span id="topbar-username" class="username-pill" title="Current display username">…</span>
           <button id="copy-code-btn" class="btn btn-secondary btn-sm btn-copy" type="button">
             <svg class="btn-icon icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -80,10 +46,29 @@
             </svg>
             <span class="copy-label">Copy Friend Code</span>
           </button>
+
+          <div class="window-controls" aria-label="Window controls">
+            <button id="win-min-btn" class="win-btn" type="button" aria-label="Minimize">
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2">
+                <line x1="2" y1="6" x2="10" y2="6" />
+              </svg>
+            </button>
+            <button id="win-max-btn" class="win-btn" type="button" aria-label="Maximize">
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2">
+                <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="0.6" />
+              </svg>
+            </button>
+            <button id="win-close-btn" class="win-btn win-close" type="button" aria-label="Close">
+              <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
+                <line x1="2.5" y1="2.5" x2="9.5" y2="9.5" />
+                <line x1="9.5" y1="2.5" x2="2.5" y2="9.5" />
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
 
-      <!-- Main Body -->
+      <!-- Workspace: Docked Left Sidebar + Content Canvas -->
       <div class="workspace">
         <nav class="sidebar" aria-label="Primary navigation">
           <div class="nav-list">
@@ -91,7 +76,7 @@
 
             <button class="nav-item active" type="button" data-route="dashboard">
               <span class="nav-item-left">
-                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="3" y="3" width="7" height="7" rx="1.5" />
                   <rect x="14" y="3" width="7" height="7" rx="1.5" />
                   <rect x="14" y="14" width="7" height="7" rx="1.5" />
@@ -103,7 +88,7 @@
 
             <button class="nav-item" type="button" data-route="friends">
               <span class="nav-item-left">
-                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
                   <circle cx="9" cy="7" r="4" />
                   <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
@@ -116,7 +101,7 @@
 
             <button class="nav-item" type="button" data-route="settings">
               <span class="nav-item-left">
-                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="12" cy="12" r="3" />
                   <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                 </svg>
@@ -128,10 +113,10 @@
           <div class="sidebar-footer">
             <div class="id-card">
               <div class="id-caption">Your EndpointId</div>
-              <div id="sidebar-endpoint-id" class="id-preview mono" title="Click Copy Friend Code to copy">—</div>
+              <div id="sidebar-endpoint-id" class="id-preview selectable" title="Click Copy Friend Code to copy">—</div>
               <div class="id-meta">
-                <span class="mini-dot-accent" aria-hidden="true"></span>
-                <span>iroh QUIC · Private</span>
+                <span class="mode-dot" aria-hidden="true"></span>
+                <span>iroh QUIC · Whitelist</span>
               </div>
             </div>
           </div>

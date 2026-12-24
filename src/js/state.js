@@ -35,15 +35,20 @@ export function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
-/** Attaches cursor-reactive specular lens glint coordinates to liquid glass surfaces. */
-export function attachCardSpotlight(root) {
-  root.querySelectorAll(".hero-card, .card, .friend-card, .empty-state").forEach((panel) => {
-    panel.addEventListener("pointermove", (e) => {
-      const rect = panel.getBoundingClientRect();
-      panel.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-      panel.style.setProperty("--my", `${e.clientY - rect.top}px`);
-    });
-  });
+export async function copyFriendCode() {
+  const code = store.identity.endpointId;
+  if (!code) {
+    showToast("EndpointId is not ready yet.", "error");
+    return false;
+  }
+  try {
+    await navigator.clipboard.writeText(code);
+    showToast("Friend Code copied to clipboard.", "success");
+    return true;
+  } catch {
+    window.prompt("Copy your Friend Code (EndpointId):", code);
+    return false;
+  }
 }
 
 export function showToast(message, kind = "info") {
@@ -57,6 +62,6 @@ export function showToast(message, kind = "info") {
 
   window.setTimeout(() => {
     toast.classList.add("leaving");
-    window.setTimeout(() => toast.remove(), 240);
-  }, 3200);
+    window.setTimeout(() => toast.remove(), 160);
+  }, 3000);
 }

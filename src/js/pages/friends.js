@@ -18,7 +18,7 @@ export function renderFriends(root, { rerender, updateBadges }) {
       </div>
     </div>
 
-    <section class="card stagger" style="--i: 0">
+    <section class="card">
       <h2 class="card-title">Add Friend by EndpointId</h2>
       <p class="card-desc">
         Sends an encrypted FriendRequest directly over iroh. If your friend is offline, it stays queued here so you can retry anytime.
@@ -50,7 +50,7 @@ export function renderFriends(root, { rerender, updateBadges }) {
       </form>
     </section>
 
-    <section class="card stagger" style="--i: 1">
+    <section class="card">
       <h2 class="card-title">Incoming Requests (${incoming.length})</h2>
       <p class="card-desc">Accepting saves the peer permanently and replies with FriendAccept over iroh.</p>
       ${
@@ -76,7 +76,7 @@ export function renderFriends(root, { rerender, updateBadges }) {
       }
     </section>
 
-    <section class="card stagger" style="--i: 2">
+    <section class="card">
       <h2 class="card-title">Outgoing Requests (${outgoing.length})</h2>
       <p class="card-desc">Waiting for your friend to accept. Retry delivery if they were offline when you sent it.</p>
       ${
@@ -102,7 +102,7 @@ export function renderFriends(root, { rerender, updateBadges }) {
       }
     </section>
 
-    <section class="card stagger" style="--i: 3">
+    <section class="card">
       <h2 class="card-title">Saved Friends (${store.friends.length})</h2>
       <p class="card-desc">Only these peers can reach your Dashboard or request a stream.</p>
       ${
