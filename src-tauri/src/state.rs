@@ -65,6 +65,13 @@ impl PendingSessions {
             .and_then(|map| map.get(session_id).map(|w| w.peer_username.clone()))
     }
 
+    pub fn take(&self, session_id: &str) -> Option<(String, oneshot::Sender<SessionResponse>)> {
+        self.waiters
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(session_id).map(|w| (w.peer_username, w.tx)))
+    }
+
     pub fn resolve(&self, session_id: &str, response: SessionResponse) -> bool {
         let waiter = self
             .waiters

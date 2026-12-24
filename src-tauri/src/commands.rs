@@ -361,15 +361,25 @@ pub async fn send_session_request(
             let tunnel = start_client_tunnel(&ep, &endpoint_id).await?;
             *state.client_tunnel.write().await = Some(tunnel);
 
-            // Spawn Moonlight targeting 127.0.0.1 over the tunnel.
+            // Spawn Moonlight targeting 127.0.0.1 over the tunnel (using an isolated profile per friend).
             let settings = state.storage.get_settings()?;
             if let Err(err) = state
                 .sidecars
-                .start_moonlight_client(&app, &settings.streaming, pairing_pin.as_deref())
+                .start_moonlight_client(
+                    &app,
+                    &endpoint_id,
+                    &settings.streaming,
+                    pairing_pin.as_deref(),
+                )
                 .await
             {
-                tracing::warn!(%err, "Moonlight sidecar did not launch");
+                tracing::warn!(%err, "Moonlight client did not launch");
+                if let Some(tunnel) = state.client_tunnel.write().await.take() {
+                    tunnel.stop();
+                }
+                let _ = control::send_session_end(&ep, &endpoint_id, &resp_id).await;
                 let _ = app.emit("photon://sidecar-warning", err.to_string());
+                return Err(err);
             }
 
             let session = ActiveSession {
@@ -409,16 +419,18 @@ pub async fn respond_session_request(
     accepted: bool,
     permissions: InputPermissions,
 ) -> AppResult<()> {
+    // Claim the pending request immediately so double-clicks cannot spawn Sunshine twice.
+    let Some((peer_name, tx)) = state.pending_sessions.take(&session_id) else {
+        return Err(AppError::NotFound(
+            "Session request expired or was already handled".into(),
+        ));
+    };
+
     let response = if accepted {
         let mut pairing_pin = None;
         let mode = *state.mode.read().await;
         if mode == AppMode::Host {
             let settings = state.storage.get_settings()?;
-            let peer_name = state
-                .pending_sessions
-                .peer_username(&session_id)
-                .unwrap_or_else(|| "Photon Friend".into());
-
             match state
                 .sidecars
                 .start_sunshine_host(
@@ -438,7 +450,7 @@ pub async fn respond_session_request(
                         session_id: session_id.clone(),
                         reason: Some(format!("Host failed to start Sunshine: {err}")),
                     };
-                    let _ = state.pending_sessions.resolve(&session_id, decline);
+                    let _ = tx.send(decline);
                     return Err(err);
                 }
             }
@@ -460,9 +472,9 @@ pub async fn respond_session_request(
         }
     };
 
-    if !state.pending_sessions.resolve(&session_id, response) {
+    if tx.send(response).is_err() {
         return Err(AppError::NotFound(
-            "Session request expired or was already handled".into(),
+            "Session request expired before response could be delivered".into(),
         ));
     }
 

@@ -180,65 +180,122 @@ pub async fn auto_approve_pairing(
     client_name: String,
     timeout: Duration,
 ) -> AppResult<()> {
-    let http = reqwest::Client::builder()
+    // Separate clients: GET /api/pin returns immediately, whereas POST /api/pin blocks
+    // in Sunshine (`nvhttp.cpp:1188`) until Moonlight finishes the full multi-step handshake.
+    let get_http = reqwest::Client::builder()
         // Strictly targets Sunshine's self-signed loopback certificate on 127.0.0.1.
         .danger_accept_invalid_certs(true)
         .timeout(Duration::from_secs(4))
         .build()
-        .map_err(|e| AppError::Internal(format!("Failed to build local HTTPS client: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("Failed to build local HTTPS GET client: {e}")))?;
+
+    let post_http = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(Duration::from_secs(45))
+        .build()
+        .map_err(|e| AppError::Internal(format!("Failed to build local HTTPS POST client: {e}")))?;
 
     let pin_url = format!("{SUNSHINE_API_URL}/api/pin");
     let deadline = tokio::time::Instant::now() + timeout;
+    let mut last_err: Option<String> = None;
 
     while tokio::time::Instant::now() < deadline {
-        if let Ok(resp) = http
+        match get_http
             .get(&pin_url)
             .basic_auth(&creds.username, Some(&creds.password))
             .send()
             .await
         {
-            if let Ok(parsed) = resp.json::<PendingPairingsResponse>().await {
-                // Only auto-approve pairings arriving over the local 127.0.0.1 iroh tunnel.
-                let pending = parsed.pairings.into_iter().find(|p| {
-                    p.address
-                        .as_deref()
-                        .map(is_loopback_addr)
-                        .unwrap_or(true)
-                });
-                if let Some(pending) = pending {
-                    let body = serde_json::json!({
-                        "pairing_id": pending.id,
-                        "pin": pin,
-                        "name": client_name,
-                    });
-                    let post_res = http
-                        .post(&pin_url)
-                        .basic_auth(&creds.username, Some(&creds.password))
-                        .json(&body)
-                        .send()
-                        .await;
+            Ok(resp) => {
+                let status = resp.status();
+                if !status.is_success() {
+                    let body = resp.text().await.unwrap_or_default();
+                    log_dedup_err(
+                        &mut last_err,
+                        format!("GET /api/pin returned HTTP {status}: {}", body.trim()),
+                    );
+                    tokio::time::sleep(Duration::from_millis(750)).await;
+                    continue;
+                }
+                match resp.json::<PendingPairingsResponse>().await {
+                    Ok(parsed) => {
+                        last_err = None;
+                        // Only auto-approve pairings arriving over the local 127.0.0.1 iroh tunnel.
+                        let pending = parsed.pairings.into_iter().find(|p| {
+                            p.address
+                                .as_deref()
+                                .map(is_loopback_addr)
+                                .unwrap_or(true)
+                        });
+                        if let Some(pending) = pending {
+                            tracing::info!(
+                                pairing_id = %pending.id,
+                                address = ?pending.address,
+                                peer = %client_name,
+                                "Detected pending Moonlight pairing; submitting PIN"
+                            );
+                            let body = serde_json::json!({
+                                "pairing_id": pending.id,
+                                "pin": pin,
+                                "name": client_name,
+                            });
+                            let post_res = post_http
+                                .post(&pin_url)
+                                .basic_auth(&creds.username, Some(&creds.password))
+                                .json(&body)
+                                .send()
+                                .await;
 
-                    match post_res {
-                        Ok(r) if r.status().is_success() => {
-                            tracing::info!(peer = %client_name, "Auto-approved Sunshine pairing");
-                            return Ok(());
+                            match post_res {
+                                Ok(r) if r.status().is_success() => {
+                                    let reply_text = r.text().await.unwrap_or_default();
+                                    let ok = serde_json::from_str::<serde_json::Value>(&reply_text)
+                                        .ok()
+                                        .and_then(|v| v.get("status").and_then(|s| s.as_bool()))
+                                        .unwrap_or(false);
+                                    if ok {
+                                        tracing::info!(peer = %client_name, "Auto-approved Sunshine pairing");
+                                        return Ok(());
+                                    }
+                                    tracing::warn!(
+                                        peer = %client_name,
+                                        reply = %reply_text.trim(),
+                                        "Sunshine /api/pin returned status=false; continuing to watch"
+                                    );
+                                }
+                                Ok(r) => {
+                                    let st = r.status();
+                                    let text = r.text().await.unwrap_or_default();
+                                    tracing::warn!(status = %st, body = %text.trim(), "Sunshine /api/pin POST returned error");
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, "Sunshine /api/pin POST failed; retrying");
+                                }
+                            }
                         }
-                        Ok(r) => {
-                            tracing::warn!(status = %r.status(), "Sunshine /api/pin POST returned error");
-                        }
-                        Err(err) => {
-                            tracing::debug!(%err, "Sunshine /api/pin POST failed; retrying");
-                        }
+                    }
+                    Err(err) => {
+                        log_dedup_err(&mut last_err, format!("GET /api/pin JSON parse error: {err}"));
                     }
                 }
             }
+            Err(err) => {
+                log_dedup_err(&mut last_err, format!("GET /api/pin request failed: {err}"));
+            }
         }
-        tokio::time::sleep(Duration::from_millis(750)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
     }
 
     Err(AppError::Internal(
         "Timed out waiting for Moonlight pairing request on Sunshine API".into(),
     ))
+}
+
+fn log_dedup_err(last_err: &mut Option<String>, msg: String) {
+    if last_err.as_deref() != Some(msg.as_str()) {
+        tracing::warn!(detail = %msg, "Sunshine /api/pin watcher error");
+        *last_err = Some(msg);
+    }
 }
 
 fn load_or_create_creds(runtime_dir: &Path) -> AppResult<SunshineCredentials> {

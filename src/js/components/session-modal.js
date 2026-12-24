@@ -64,7 +64,24 @@ export function openSessionModal(prompt, onClose) {
     keyboard: Boolean(backdrop.querySelector("#perm-keyboard")?.checked),
   });
 
-  backdrop.querySelector("#session-decline-btn")?.addEventListener("click", async () => {
+  const acceptBtn = backdrop.querySelector("#session-accept-btn");
+  const declineBtn = backdrop.querySelector("#session-decline-btn");
+  const setBusy = (busy, label) => {
+    if (acceptBtn) {
+      acceptBtn.disabled = busy;
+      if (label) acceptBtn.textContent = label;
+    }
+    if (declineBtn) {
+      declineBtn.disabled = busy;
+    }
+  };
+
+  let handled = false;
+
+  declineBtn?.addEventListener("click", async () => {
+    if (handled) return;
+    handled = true;
+    setBusy(true);
     try {
       await api.respondSessionRequest(prompt.sessionId, false, readPermissions());
       showToast("Session request declined.");
@@ -75,10 +92,13 @@ export function openSessionModal(prompt, onClose) {
     }
   });
 
-  backdrop.querySelector("#session-accept-btn")?.addEventListener("click", async () => {
+  acceptBtn?.addEventListener("click", async () => {
+    if (handled) return;
+    handled = true;
+    setBusy(true, "Starting Sunshine…");
     try {
       await api.respondSessionRequest(prompt.sessionId, true, readPermissions());
-      showToast("Session accepted!", "success");
+      showToast("Session accepted! Waiting for friend…", "success");
     } catch (err) {
       showToast(String(err), "error");
     } finally {
