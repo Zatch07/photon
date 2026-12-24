@@ -20,6 +20,9 @@ export const store = {
   audioApps: [],
   activeSession: null,
   updateInfo: null,
+  logs: [],
+  logFilePath: null,
+  logFilter: "all",
 };
 
 export function shortId(id) {

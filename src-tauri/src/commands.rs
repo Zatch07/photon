@@ -6,6 +6,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::audio;
 use crate::error::{AppError, AppResult};
+use crate::logging::{LogStore, LogsSnapshot};
 use crate::models::{
     ActiveSessionInfo, AppMode, AppSettings, AudioAppStream, BootstrapPayload, DependencyStatus,
     Friend, FriendRequestRecord, IdentityInfo, InputPermissions, NetworkStatusPayload,
@@ -517,6 +518,18 @@ pub async fn install_update(
         });
     }
     Ok(result)
+}
+
+/// Returns the in-memory diagnostic log buffer and `photon.log` file path.
+#[tauri::command]
+pub fn get_logs() -> LogsSnapshot {
+    LogStore::global().snapshot()
+}
+
+/// Clears the in-memory diagnostic log buffer shown in the Logs tab.
+#[tauri::command]
+pub fn clear_logs() {
+    LogStore::global().clear();
 }
 
 fn generate_session_id() -> String {

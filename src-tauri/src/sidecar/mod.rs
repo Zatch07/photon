@@ -2,17 +2,20 @@ pub mod deps;
 pub mod moonlight;
 pub mod sunshine;
 
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
-use tauri_plugin_shell::process::CommandChild;
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tokio::task::AbortHandle;
 
 use crate::audio;
 use crate::error::{AppError, AppResult};
+use crate::logging::record_process_line;
 use crate::models::{InputPermissions, StreamingSettings};
 
 enum RunningProcess {
@@ -101,21 +104,26 @@ impl SidecarManager {
 
         let conf_arg = conf_path.to_string_lossy().to_string();
         let proc = if let Some(system_bin) = deps::find_sunshine() {
+            tracing::info!(bin = %system_bin.display(), conf = %conf_arg, "Spawning system Sunshine");
             seed_system_sunshine_creds(&system_bin, &conf_arg, &creds);
-            let child = std::process::Command::new(&system_bin)
+            let mut child = std::process::Command::new(&system_bin)
                 .arg(&conf_arg)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| AppError::Internal(format!("Failed to start Sunshine: {e}")))?;
+            pipe_std_child_logs(&mut child, "sunshine");
             RunningProcess::System(child)
         } else if has_real_bundled_sidecar("sunshine") {
             let _ = sunshine::ensure_sunshine_creds(app, &conf_path, &creds).await;
-            let (_rx, child) = app
+            let (rx, child) = app
                 .shell()
                 .sidecar("sunshine")
                 .map_err(|e| AppError::Internal(format!("Sunshine sidecar unavailable: {e}")))?
                 .arg(&conf_arg)
                 .spawn()
                 .map_err(|e| AppError::Internal(format!("Failed to spawn Sunshine sidecar: {e}")))?;
+            pipe_sidecar_logs(rx, "sunshine");
             RunningProcess::Sidecar(child)
         } else {
             return Err(AppError::NotFound(
@@ -163,17 +171,38 @@ impl SidecarManager {
         let stream_args = moonlight::stream_args(moonlight::DEFAULT_APP_NAME, streaming);
 
         let proc = if let Some(system_bin) = deps::find_moonlight() {
+            tracing::info!(bin = %system_bin.display(), "Spawning system Moonlight");
             if let Some(pin) = pairing_pin.filter(|p| !p.trim().is_empty()) {
                 let pair_args = moonlight::pair_args(pin.trim());
-                let _ = tokio::process::Command::new(&system_bin)
+                tracing::info!(args = ?pair_args, "Running moonlight pair");
+                match tokio::process::Command::new(&system_bin)
                     .args(&pair_args)
                     .output()
-                    .await;
+                    .await
+                {
+                    Ok(out) => {
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        if !stdout.trim().is_empty() {
+                            record_process_line("moonlight", "INFO", stdout.trim());
+                        }
+                        if !stderr.trim().is_empty() {
+                            record_process_line("moonlight", if out.status.success() { "INFO" } else { "WARN" }, stderr.trim());
+                        }
+                        tracing::info!(code = ?out.status.code(), "moonlight pair exited");
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "moonlight pair failed to execute");
+                    }
+                }
             }
-            let child = std::process::Command::new(&system_bin)
+            let mut child = std::process::Command::new(&system_bin)
                 .args(&stream_args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| AppError::Internal(format!("Failed to start Moonlight: {e}")))?;
+            pipe_std_child_logs(&mut child, "moonlight");
             RunningProcess::System(child)
         } else if has_real_bundled_sidecar("moonlight") {
             if let Some(pin) = pairing_pin.filter(|p| !p.trim().is_empty()) {
@@ -186,13 +215,14 @@ impl SidecarManager {
                     .output()
                     .await;
             }
-            let (_rx, child) = app
+            let (rx, child) = app
                 .shell()
                 .sidecar("moonlight")
                 .map_err(|e| AppError::Internal(format!("Moonlight sidecar unavailable: {e}")))?
                 .args(stream_args)
                 .spawn()
                 .map_err(|e| AppError::Internal(format!("Failed to spawn Moonlight sidecar: {e}")))?;
+            pipe_sidecar_logs(rx, "moonlight");
             RunningProcess::Sidecar(child)
         } else {
             return Err(AppError::NotFound(
@@ -269,14 +299,83 @@ fn seed_system_sunshine_creds(
     conf_arg: &str,
     creds: &sunshine::SunshineCredentials,
 ) {
-    let ok = std::process::Command::new(bin)
+    match std::process::Command::new(bin)
         .args([conf_arg, "--creds", &creds.username, &creds.password])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
-        let _ = std::process::Command::new(bin)
-            .args(["creds", &creds.username, &creds.password])
-            .status();
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            tracing::info!("Seeded Sunshine credentials with config path");
+            return;
+        }
+        Ok(out) => {
+            tracing::debug!(
+                code = ?out.status.code(),
+                stderr = %String::from_utf8_lossy(&out.stderr).trim(),
+                "sunshine <conf> --creds failed; trying fallback subcommand"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(%err, "Failed invoking sunshine --creds");
+        }
     }
+
+    match std::process::Command::new(bin)
+        .args(["creds", &creds.username, &creds.password])
+        .output()
+    {
+        Ok(out) => {
+            tracing::info!(code = ?out.status.code(), "Fallback sunshine creds finished");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !stderr.trim().is_empty() {
+                record_process_line("sunshine", "WARN", stderr.trim());
+            }
+        }
+        Err(err) => tracing::warn!(%err, "Failed invoking sunshine creds fallback"),
+    }
+}
+
+fn pipe_std_child_logs(child: &mut std::process::Child, source: &'static str) {
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                record_process_line(source, "INFO", &line);
+            }
+        });
+    }
+    if let Some(stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                record_process_line(source, "WARN", &line);
+            }
+        });
+    }
+}
+
+fn pipe_sidecar_logs(
+    mut rx: tokio::sync::mpsc::Receiver<CommandEvent>,
+    source: &'static str,
+) {
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            match event {
+                CommandEvent::Stdout(bytes) => {
+                    record_process_line(source, "INFO", &String::from_utf8_lossy(&bytes));
+                }
+                CommandEvent::Stderr(bytes) => {
+                    record_process_line(source, "WARN", &String::from_utf8_lossy(&bytes));
+                }
+                CommandEvent::Error(err) => {
+                    record_process_line(source, "ERROR", &err);
+                }
+                CommandEvent::Terminated(payload) => {
+                    record_process_line(
+                        source,
+                        "INFO",
+                        &format!("Process exited (code: {:?})", payload.code),
+                    );
+                }
+                _ => {}
+            }
+        }
+    });
 }

@@ -3,11 +3,12 @@ import { openSessionModal } from "./components/session-modal.js";
 import { openSetupModal } from "./components/setup-modal.js";
 import { renderDashboard } from "./pages/dashboard.js";
 import { renderFriends } from "./pages/friends.js";
+import { appendLogEntry, renderLogs } from "./pages/logs.js";
 import { renderSettings } from "./pages/settings.js";
 import { copyFriendCode, shortId, showToast, store } from "./state.js";
 
 const pageRoot = document.getElementById("page-root");
-const ROUTE_INDEX = { dashboard: 0, friends: 1, settings: 2 };
+const ROUTE_INDEX = { dashboard: 0, friends: 1, logs: 2, settings: 3 };
 
 function updateTopbar() {
   const usernameEl = document.getElementById("topbar-username");
@@ -71,6 +72,8 @@ async function renderCurrentPage(animate = false) {
 
   if (store.route === "friends") {
     renderFriends(pageRoot, ctx);
+  } else if (store.route === "logs") {
+    renderLogs(pageRoot, ctx);
   } else if (store.route === "settings") {
     try {
       store.audioApps = await api.listAudioApps();
@@ -205,12 +208,25 @@ async function subscribeBackendEvents() {
   await listenEvent("photon://sidecar-warning", (message) => {
     showToast(`Sidecar warning: ${message}`, "error");
   });
+
+  await listenEvent("photon://log", (entry) => {
+    store.logs.push(entry);
+    if (store.logs.length > 500) store.logs.shift();
+    appendLogEntry(entry);
+  });
 }
 
 async function bootstrap() {
   bindGlobalControls();
   updateNavIndicator();
   await subscribeBackendEvents();
+  try {
+    const logSnap = await api.getLogs();
+    store.logs = logSnap.entries || [];
+    store.logFilePath = logSnap.logFilePath || null;
+  } catch {
+    // Non-fatal.
+  }
   try {
     const payload = await api.getBootstrap();
     store.identity = payload.identity;

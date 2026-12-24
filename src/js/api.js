@@ -48,4 +48,7 @@ export const api = {
 
   checkForUpdates: () => invoke("check_for_updates"),
   installUpdate: (assetUrl, assetName) => invoke("install_update", { assetUrl, assetName }),
+
+  getLogs: () => invoke("get_logs"),
+  clearLogs: () => invoke("clear_logs"),
 };

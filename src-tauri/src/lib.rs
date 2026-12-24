@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod commands;
 pub mod error;
+pub mod logging;
 pub mod models;
 pub mod net;
 pub mod sidecar;
@@ -11,21 +12,28 @@ pub mod updater;
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, RunEvent};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
+use crate::logging::{BufferLayer, LogStore};
 use crate::models::NetworkStatusPayload;
 use crate::net::{start_network, EVENT_NETWORK_STATUS};
 use crate::state::AppState;
 use crate::storage::Storage;
 
 const DB_FILENAME: &str = "photon.db";
+const LOG_FILENAME: &str = "photon.log";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("photon=info")),
+    tracing_subscriber::registry()
+        .with(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("photon=debug,photon_lib=debug")),
         )
+        .with(tracing_subscriber::fmt::layer())
+        .with(BufferLayer)
         .init();
 
     let app = tauri::Builder::default()
@@ -33,6 +41,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
+            let log_path = data_dir.join(LOG_FILENAME);
+            LogStore::global().attach_runtime(app.handle().clone(), &log_path);
+
             let db_path = data_dir.join(DB_FILENAME);
             let storage = Storage::open(&db_path)?;
 
@@ -117,6 +128,8 @@ pub fn run() {
             commands::install_dependencies,
             commands::check_for_updates,
             commands::install_update,
+            commands::get_logs,
+            commands::clear_logs,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Photon Tauri application");
