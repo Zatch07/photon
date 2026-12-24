@@ -41,7 +41,7 @@ pub fn run() {
                 username = %identity.username,
                 endpoint_id = %identity.endpoint_id,
                 db = %db_path.display(),
-                "Photon Phase 3 initialized"
+                "Photon Phase 4 initialized"
             );
 
             let state = AppState::new(storage);
@@ -51,6 +51,7 @@ pub fn run() {
             let pending_arc = Arc::clone(&state.pending_sessions);
             let active_arc = Arc::clone(&state.active_session);
             let tunnel_arc = Arc::clone(&state.client_tunnel);
+            let sidecars_arc = Arc::clone(&state.sidecars);
             app.manage(state);
 
             // Spawn the iroh Endpoint & Router asynchronously so the window opens immediately.
@@ -64,6 +65,7 @@ pub fn run() {
                     pending_arc,
                     active_arc,
                     tunnel_arc,
+                    sidecars_arc,
                     relay_override.clone(),
                 )
                 .await

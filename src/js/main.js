@@ -164,6 +164,11 @@ async function subscribeBackendEvents() {
       renderCurrentPage();
     }
   });
+
+  // Phase 4: surface clear toast if Sunshine/Moonlight sidecar binary isn't placed yet.
+  await listenEvent("photon://sidecar-warning", (message) => {
+    showToast(`Sidecar warning: ${message}`, "error");
+  });
 }
 
 async function bootstrap() {

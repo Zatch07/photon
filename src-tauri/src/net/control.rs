@@ -21,6 +21,7 @@ use crate::net::protocol::{
 };
 use crate::net::tunnel::{TunnelHandle, EVENT_SESSION_STATE};
 use crate::net::CONTROL_ALPN;
+use crate::sidecar::SidecarManager;
 use crate::state::{ActiveSession, PendingSessions};
 use crate::storage::Storage;
 
@@ -49,6 +50,7 @@ pub struct ControlHandler {
     pending_sessions: Arc<PendingSessions>,
     active_session: Arc<RwLock<Option<ActiveSession>>>,
     client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
+    sidecars: Arc<SidecarManager>,
 }
 
 impl std::fmt::Debug for ControlHandler {
@@ -66,6 +68,7 @@ impl ControlHandler {
         pending_sessions: Arc<PendingSessions>,
         active_session: Arc<RwLock<Option<ActiveSession>>>,
         client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
+        sidecars: Arc<SidecarManager>,
     ) -> Self {
         Self {
             app,
@@ -75,6 +78,7 @@ impl ControlHandler {
             pending_sessions,
             active_session,
             client_tunnel,
+            sidecars,
         }
     }
 
@@ -245,7 +249,9 @@ impl ControlHandler {
                     )));
                 }
 
-                let rx = self.pending_sessions.insert(session_id.clone());
+                let rx = self
+                    .pending_sessions
+                    .insert(session_id.clone(), username.clone());
                 let prompt = IncomingSessionPrompt {
                     session_id: session_id.clone(),
                     peer_endpoint_id: remote_str.clone(),
@@ -305,6 +311,7 @@ impl ControlHandler {
                     if let Some(tunnel) = self.client_tunnel.write().await.take() {
                         tunnel.stop();
                     }
+                    self.sidecars.stop_all();
                     let _ = self
                         .app
                         .emit(EVENT_SESSION_STATE, Option::<crate::models::ActiveSessionInfo>::None);

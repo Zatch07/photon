@@ -31,6 +31,9 @@ thiserror = "2"
 # Local persistence (bundled SQLite avoids requiring system libsqlite3-dev)
 rusqlite = { version = "0.32", features = ["bundled"] }
 
+# Local HTTP client for Sunshine auto-pairing API (127.0.0.1:47990)
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
 # Identity / utilities
 data-encoding = "2"
 gethostname = "0.5"

@@ -19,14 +19,19 @@ pub struct AppState {
     pub pending_sessions: Arc<PendingSessions>,
     pub active_session: Arc<RwLock<Option<ActiveSession>>>,
     pub network: RwLock<Option<NetworkHandle>>,
-    pub sidecars: SidecarManager,
+    pub sidecars: Arc<SidecarManager>,
     pub client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
+}
+
+struct PendingWaiter {
+    peer_username: String,
+    tx: oneshot::Sender<SessionResponse>,
 }
 
 /// Tracks incoming Host `SessionRequest` approvals awaiting a user click on the modal.
 #[derive(Default)]
 pub struct PendingSessions {
-    waiters: Mutex<HashMap<String, oneshot::Sender<SessionResponse>>>,
+    waiters: Mutex<HashMap<String, PendingWaiter>>,
 }
 
 impl std::fmt::Debug for PendingSessions {
@@ -40,18 +45,34 @@ impl PendingSessions {
         Self::default()
     }
 
-    pub fn insert(&self, session_id: String) -> oneshot::Receiver<SessionResponse> {
+    pub fn insert(
+        &self,
+        session_id: String,
+        peer_username: String,
+    ) -> oneshot::Receiver<SessionResponse> {
         let (tx, rx) = oneshot::channel();
         if let Ok(mut map) = self.waiters.lock() {
-            map.insert(session_id, tx);
+            map.insert(session_id, PendingWaiter { peer_username, tx });
         }
         rx
     }
 
+    /// Returns the pending peer's display username (used for Sunshine auto-pairing).
+    pub fn peer_username(&self, session_id: &str) -> Option<String> {
+        self.waiters
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).map(|w| w.peer_username.clone()))
+    }
+
     pub fn resolve(&self, session_id: &str, response: SessionResponse) -> bool {
-        let sender = self.waiters.lock().ok().and_then(|mut map| map.remove(session_id));
-        if let Some(tx) = sender {
-            tx.send(response).is_ok()
+        let waiter = self
+            .waiters
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(session_id));
+        if let Some(w) = waiter {
+            w.tx.send(response).is_ok()
         } else {
             false
         }
@@ -104,7 +125,7 @@ impl AppState {
             pending_sessions: Arc::new(PendingSessions::new()),
             active_session: Arc::new(RwLock::new(None)),
             network: RwLock::new(None),
-            sidecars: SidecarManager::new(),
+            sidecars: Arc::new(SidecarManager::new()),
             client_tunnel: Arc::new(RwLock::new(None)),
         }
     }

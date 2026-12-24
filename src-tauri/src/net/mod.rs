@@ -14,6 +14,7 @@ use crate::models::{AppMode, NetworkStatusPayload};
 use crate::net::control::ControlHandler;
 use crate::net::presence::{spawn_presence_loop, PresenceTracker};
 use crate::net::tunnel::{TunnelHandle, TunnelHandler};
+use crate::sidecar::SidecarManager;
 use crate::state::{ActiveSession, PendingSessions};
 use crate::storage::Storage;
 
@@ -64,6 +65,7 @@ pub async fn start_network(
     pending_sessions: Arc<PendingSessions>,
     active_session: Arc<RwLock<Option<ActiveSession>>>,
     client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
+    sidecars: Arc<SidecarManager>,
     custom_relay_url: Option<String>,
 ) -> AppResult<NetworkHandle> {
     let secret_key = storage.load_secret_key()?;
@@ -100,6 +102,7 @@ pub async fn start_network(
         pending_sessions,
         Arc::clone(&active_session),
         client_tunnel,
+        sidecars,
     );
     let tunnel_handler = TunnelHandler::new(app.clone(), Arc::clone(&storage), active_session);
 

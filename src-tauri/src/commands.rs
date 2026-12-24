@@ -271,6 +271,7 @@ pub async fn update_settings(
             Arc::clone(&state.pending_sessions),
             Arc::clone(&state.active_session),
             Arc::clone(&state.client_tunnel),
+            Arc::clone(&state.sidecars),
             updated.custom_relay_url.clone(),
         )
         .await?;
@@ -350,11 +351,22 @@ pub async fn send_session_request(
         SessionResponse::Accepted {
             session_id: resp_id,
             permissions,
-            ..
+            pairing_pin,
         } => {
             // Establish the Client-side 127.0.0.1 TCP+UDP QUIC tunnel immediately.
             let tunnel = start_client_tunnel(&ep, &endpoint_id).await?;
             *state.client_tunnel.write().await = Some(tunnel);
+
+            // Spawn Moonlight targeting 127.0.0.1 over the tunnel.
+            let settings = state.storage.get_settings()?;
+            if let Err(err) = state
+                .sidecars
+                .start_moonlight_client(&app, &settings.streaming, pairing_pin.as_deref())
+                .await
+            {
+                tracing::warn!(%err, "Moonlight sidecar did not launch");
+                let _ = app.emit("photon://sidecar-warning", err.to_string());
+            }
 
             let session = ActiveSession {
                 session_id: resp_id,
@@ -383,18 +395,49 @@ pub async fn send_session_request(
 }
 
 /// Resolves an incoming Host `SessionRequest` modal with Accept/Decline and input flags.
+/// When accepted in Host mode, configures Sunshine with the selected input permissions
+/// and PipeWire audio exclusions, spawns the sidecar on `127.0.0.1`, and starts auto-pairing.
 #[tauri::command]
 pub async fn respond_session_request(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,
     accepted: bool,
     permissions: InputPermissions,
 ) -> AppResult<()> {
     let response = if accepted {
+        let mut pairing_pin = None;
+        let mode = *state.mode.read().await;
+        if mode == AppMode::Host {
+            let settings = state.storage.get_settings()?;
+            let peer_name = state
+                .pending_sessions
+                .peer_username(&session_id)
+                .unwrap_or_else(|| "Photon Friend".into());
+
+            match state
+                .sidecars
+                .start_sunshine_host(
+                    &app,
+                    permissions,
+                    &settings.streaming,
+                    &settings.excluded_audio_apps,
+                    peer_name,
+                )
+                .await
+            {
+                Ok(pin) => pairing_pin = Some(pin),
+                Err(err) => {
+                    tracing::warn!(%err, "Sunshine sidecar did not launch");
+                    let _ = app.emit("photon://sidecar-warning", err.to_string());
+                }
+            }
+        }
+
         SessionResponse::Accepted {
             session_id: session_id.clone(),
             permissions,
-            pairing_pin: None, // Automated Sunshine pairing PIN wired in Phase 4.
+            pairing_pin,
         }
     } else {
         SessionResponse::Declined {

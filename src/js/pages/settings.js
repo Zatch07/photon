@@ -120,11 +120,15 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     </form>
 
     <section class="card">
-      <h2 class="card-title">App Audio Muting (Linux PipeWire)</h2>
-      <p class="card-desc">
-        Exclude voice apps (e.g. Discord) from Sunshine's virtual capture sink so friends don't hear echo.
-        Live PipeWire stream discovery via <code>pw-dump</code> is wired in Phase 4.
-      </p>
+      <div class="session-banner-top" style="margin-bottom: 6px;">
+        <div>
+          <h2 class="card-title">App Audio Muting (Linux PipeWire)</h2>
+          <p class="card-desc" style="margin-bottom: 0;">
+            Exclude voice apps (e.g. Discord) from Sunshine's <code>photon_capture</code> virtual sink so friends don't hear echo.
+          </p>
+        </div>
+        <button id="refresh-audio-btn" class="btn btn-secondary btn-sm" type="button">Refresh Streams</button>
+      </div>
 
       <div class="form-row" style="margin-bottom: 12px;">
         <input
@@ -187,6 +191,16 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       store.identity.username = updated.username;
       updateTopbar();
       showToast("Settings saved.", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  });
+
+  root.querySelector("#refresh-audio-btn")?.addEventListener("click", async () => {
+    try {
+      store.audioApps = await api.listAudioApps();
+      rerender();
+      showToast("Refreshed PipeWire audio streams.");
     } catch (err) {
       showToast(String(err), "error");
     }

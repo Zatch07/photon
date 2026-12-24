@@ -1,14 +1,52 @@
-//! Sunshine host configuration builder (verified against `../Sunshine/src/config.cpp`).
-//! Phase 4 wires spawning the `binaries/sunshine` sidecar and auto-pairing via its local API.
+//! Sunshine host configuration, local HTTPS API credentials, and automated pairing.
+//!
+//! Verified against `../Sunshine/src/config.cpp`, `../Sunshine/src/confighttp.cpp`,
+//! and `../Sunshine/src/entry_handler.cpp`:
+//! - Web UI / API defaults to `https://127.0.0.1:47990`.
+//! - `GET /api/pin` returns `{ "pairings": [{ "id": "<32 hex>", "name": "...", "address": "..." }] }`.
+//! - `POST /api/pin` expects `{ "pairing_id": "<32 hex>", "pin": "<4 digits>", "name": "<name>" }`.
 
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use data_encoding::HEXLOWER;
+use iroh::SecretKey;
+use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
+use tauri_plugin_shell::ShellExt;
+
+use crate::error::{AppError, AppResult};
 use crate::models::{InputPermissions, StreamingSettings};
 
+pub const SUNSHINE_API_URL: &str = "https://127.0.0.1:47990";
+pub const SUNSHINE_API_USER: &str = "photon";
+const SUNSHINE_CONF_FILE: &str = "sunshine.conf";
+const SUNSHINE_CREDS_FILE: &str = "sunshine_creds.json";
+const SUNSHINE_STATE_CREDS_FILE: &str = "sunshine_state_creds.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SunshineCredentials {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PendingPairingsResponse {
+    pairings: Vec<PendingPairing>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PendingPairing {
+    id: String,
+}
+
 /// Generates a localhost-bound Sunshine configuration applying the Host's
-/// per-session input permissions and streaming presets.
+/// per-session input permissions, streaming presets, and optional PipeWire sink.
 pub fn render_sunshine_config(
     permissions: InputPermissions,
     streaming: &StreamingSettings,
     virtual_sink: Option<&str>,
+    credentials_file: &Path,
 ) -> String {
     let mut lines = vec![
         "bind_address = 127.0.0.1".to_owned(),
@@ -18,6 +56,7 @@ pub fn render_sunshine_config(
         format!("mouse = {}", bool_flag(permissions.mouse)),
         format!("max_bitrate = {}", streaming.bitrate_kbps),
         "stream_audio = enabled".to_owned(),
+        format!("credentials_file = {}", credentials_file.display()),
     ];
 
     if let Some(sink) = virtual_sink.filter(|s| !s.trim().is_empty()) {
@@ -25,6 +64,156 @@ pub fn render_sunshine_config(
     }
 
     lines.join("\n")
+}
+
+/// Writes `sunshine.conf` and returns `(config_path, local_api_credentials)`.
+pub fn prepare_sunshine_files(
+    runtime_dir: &Path,
+    permissions: InputPermissions,
+    streaming: &StreamingSettings,
+    virtual_sink: Option<&str>,
+) -> AppResult<(PathBuf, SunshineCredentials)> {
+    std::fs::create_dir_all(runtime_dir)?;
+
+    let creds = load_or_create_creds(runtime_dir)?;
+    let state_creds_path = runtime_dir.join(SUNSHINE_STATE_CREDS_FILE);
+    let conf_path = runtime_dir.join(SUNSHINE_CONF_FILE);
+
+    let conf = render_sunshine_config(permissions, streaming, virtual_sink, &state_creds_path);
+    std::fs::write(&conf_path, conf)?;
+
+    Ok((conf_path, creds))
+}
+
+/// Ensures Sunshine has local API credentials set (`sunshine <conf> --creds` / `sunshine creds <user> <pass>`).
+/// Verified against `../Sunshine/src/main.cpp` `cmd_to_func`: subcommand is `--creds` or `creds`;
+/// Sunshine registers `"creds"` directly.
+pub async fn ensure_sunshine_creds(
+    app: &AppHandle,
+    conf_path: &Path,
+    creds: &SunshineCredentials,
+) -> AppResult<()> {
+    let output = app
+        .shell()
+        .sidecar("sunshine")
+        .map_err(|e| AppError::Internal(format!("Sunshine sidecar not configured: {e}")))?
+        .args([
+            &conf_path.to_string_lossy().to_string(),
+            "--creds",
+            &creds.username,
+            &creds.password,
+        ])
+        .output()
+        .await;
+
+    let output = match output {
+        Ok(out) if out.status.success() => out,
+        _ => app
+            .shell()
+            .sidecar("sunshine")
+            .map_err(|e| AppError::Internal(format!("Sunshine sidecar not configured: {e}")))?
+            .args(["creds", &creds.username, &creds.password])
+            .output()
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to set Sunshine credentials: {e}")))?,
+    };
+
+    if !output.status.success() {
+        tracing::warn!(
+            code = ?output.status.code(),
+            stderr = %String::from_utf8_lossy(&output.stderr),
+            "Sunshine credential setup exited non-zero (may already be configured)"
+        );
+    }
+    Ok(())
+}
+
+/// Generates a random 4-digit pairing PIN (`"0000"`..`"9999"`).
+pub fn generate_pairing_pin() -> String {
+    let bytes = SecretKey::generate().to_bytes();
+    let num = u16::from_be_bytes([bytes[0], bytes[1]]) % 10_000;
+    format!("{num:04}")
+}
+
+/// Polls Sunshine's local `127.0.0.1:47990/api/pin` endpoint and auto-approves
+/// the incoming pairing request matching `pin` for the accepted friend.
+pub async fn auto_approve_pairing(
+    creds: SunshineCredentials,
+    pin: String,
+    client_name: String,
+    timeout: Duration,
+) -> AppResult<()> {
+    let http = reqwest::Client::builder()
+        // Strictly targets Sunshine's self-signed loopback certificate on 127.0.0.1.
+        .danger_accept_invalid_certs(true)
+        .timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|e| AppError::Internal(format!("Failed to build local HTTPS client: {e}")))?;
+
+    let pin_url = format!("{SUNSHINE_API_URL}/api/pin");
+    let deadline = tokio::time::Instant::now() + timeout;
+
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(resp) = http
+            .get(&pin_url)
+            .basic_auth(&creds.username, Some(&creds.password))
+            .send()
+            .await
+        {
+            if let Ok(parsed) = resp.json::<PendingPairingsResponse>().await {
+                if let Some(pending) = parsed.pairings.into_iter().next() {
+                    let body = serde_json::json!({
+                        "pairing_id": pending.id,
+                        "pin": pin,
+                        "name": client_name,
+                    });
+                    let post_res = http
+                        .post(&pin_url)
+                        .basic_auth(&creds.username, Some(&creds.password))
+                        .json(&body)
+                        .send()
+                        .await;
+
+                    match post_res {
+                        Ok(r) if r.status().is_success() => {
+                            tracing::info!(peer = %client_name, "Auto-approved Sunshine pairing");
+                            return Ok(());
+                        }
+                        Ok(r) => {
+                            tracing::warn!(status = %r.status(), "Sunshine /api/pin POST returned error");
+                        }
+                        Err(err) => {
+                            tracing::debug!(%err, "Sunshine /api/pin POST failed; retrying");
+                        }
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(750)).await;
+    }
+
+    Err(AppError::Internal(
+        "Timed out waiting for Moonlight pairing request on Sunshine API".into(),
+    ))
+}
+
+fn load_or_create_creds(runtime_dir: &Path) -> AppResult<SunshineCredentials> {
+    let path = runtime_dir.join(SUNSHINE_CREDS_FILE);
+    if path.exists() {
+        let raw = std::fs::read_to_string(&path)?;
+        if let Ok(creds) = serde_json::from_str::<SunshineCredentials>(&raw) {
+            return Ok(creds);
+        }
+    }
+
+    let bytes = SecretKey::generate().to_bytes();
+    let creds = SunshineCredentials {
+        username: SUNSHINE_API_USER.to_owned(),
+        password: HEXLOWER.encode(&bytes[..16]),
+    };
+    let json = serde_json::to_string_pretty(&creds)?;
+    std::fs::write(&path, json)?;
+    Ok(creds)
 }
 
 fn bool_flag(enabled: bool) -> &'static str {
