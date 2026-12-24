@@ -2,9 +2,7 @@ import { api } from "../api.js";
 import { escapeHtml, shortId, showToast, store } from "../state.js";
 
 /**
- * Friends & Friend Requests page.
- * Sends live `FriendRequest` / `FriendAccept` messages over `/stream-app/control/1`
- * and allows retrying outgoing requests if a friend was offline when first added.
+ * Friends & Friend Requests page with staggered glass cards.
  */
 export function renderFriends(root, { rerender, updateBadges }) {
   const incoming = store.friendRequests.filter((r) => r.direction === "incoming");
@@ -20,10 +18,10 @@ export function renderFriends(root, { rerender, updateBadges }) {
       </div>
     </div>
 
-    <section class="card">
+    <section class="card stagger" style="--i: 0">
       <h2 class="card-title">Add Friend by EndpointId</h2>
       <p class="card-desc">
-        Sends an encrypted FriendRequest directly over iroh. If your friend is offline, the request stays queued here so you can retry anytime.
+        Sends an encrypted FriendRequest directly over iroh. If your friend is offline, it stays queued here so you can retry anytime.
       </p>
       <form id="add-friend-form" class="form-row">
         <div class="field" style="flex: 2;">
@@ -52,7 +50,7 @@ export function renderFriends(root, { rerender, updateBadges }) {
       </form>
     </section>
 
-    <section class="card">
+    <section class="card stagger" style="--i: 1">
       <h2 class="card-title">Incoming Requests (${incoming.length})</h2>
       <p class="card-desc">Accepting saves the peer permanently and replies with FriendAccept over iroh.</p>
       ${
@@ -78,7 +76,7 @@ export function renderFriends(root, { rerender, updateBadges }) {
       }
     </section>
 
-    <section class="card">
+    <section class="card stagger" style="--i: 2">
       <h2 class="card-title">Outgoing Requests (${outgoing.length})</h2>
       <p class="card-desc">Waiting for your friend to accept. Retry delivery if they were offline when you sent it.</p>
       ${
@@ -104,7 +102,7 @@ export function renderFriends(root, { rerender, updateBadges }) {
       }
     </section>
 
-    <section class="card">
+    <section class="card stagger" style="--i: 3">
       <h2 class="card-title">Saved Friends (${store.friends.length})</h2>
       <p class="card-desc">Only these peers can reach your Dashboard or request a stream.</p>
       ${

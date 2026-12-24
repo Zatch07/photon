@@ -6,11 +6,14 @@ import { renderSettings } from "./pages/settings.js";
 import { shortId, showToast, store } from "./state.js";
 
 const pageRoot = document.getElementById("page-root");
+const ROUTE_INDEX = { dashboard: 0, friends: 1, settings: 2 };
 
 function updateTopbar() {
   const usernameEl = document.getElementById("topbar-username");
   const sidebarIdEl = document.getElementById("sidebar-endpoint-id");
   const networkBadge = document.getElementById("network-badge");
+  const networkBadgeText = document.getElementById("network-badge-text");
+  const modeToggle = document.getElementById("mode-toggle");
   const clientBtn = document.getElementById("mode-client-btn");
   const hostBtn = document.getElementById("mode-host-btn");
 
@@ -19,14 +22,23 @@ function updateTopbar() {
     sidebarIdEl.textContent = shortId(store.identity.endpointId);
     sidebarIdEl.title = store.identity.endpointId || "";
   }
-  if (networkBadge) {
-    networkBadge.textContent = store.networkReady ? "P2P Online" : "Starting P2P…";
+  if (networkBadge && networkBadgeText) {
+    networkBadgeText.textContent = store.networkReady ? "P2P Online" : "Starting P2P…";
     networkBadge.className = store.networkReady ? "badge badge-online" : "badge badge-muted";
   }
 
+  modeToggle?.setAttribute("data-active", store.mode);
   clientBtn?.classList.toggle("active", store.mode === "client");
   hostBtn?.classList.toggle("active", store.mode === "host");
   document.body.dataset.mode = store.mode;
+}
+
+function updateNavIndicator() {
+  const indicator = document.getElementById("nav-indicator");
+  if (!indicator) return;
+  const idx = ROUTE_INDEX[store.route] ?? 0;
+  // Each nav button is 42px tall with a 6px gap.
+  indicator.style.transform = `translateY(${idx * 48}px)`;
 }
 
 function updateBadges() {
@@ -42,12 +54,20 @@ function navigate(route) {
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.getAttribute("data-route") === route);
   });
-  renderCurrentPage();
+  updateNavIndicator();
+  renderCurrentPage(true);
 }
 
-async function renderCurrentPage() {
+async function renderCurrentPage(animate = false) {
   if (!pageRoot) return;
-  const ctx = { navigate, rerender: renderCurrentPage, updateTopbar, updateBadges };
+  const ctx = { navigate, rerender: () => renderCurrentPage(false), updateTopbar, updateBadges };
+
+  if (animate) {
+    pageRoot.classList.remove("page-enter");
+    // Trigger reflow to restart entrance animation cleanly.
+    void pageRoot.offsetWidth;
+    pageRoot.classList.add("page-enter");
+  }
 
   if (store.route === "friends") {
     renderFriends(pageRoot, ctx);
@@ -77,15 +97,20 @@ function bindGlobalControls() {
       try {
         store.mode = await api.setMode(nextMode);
         updateTopbar();
-        renderCurrentPage();
-        showToast(`Switched to ${store.mode === "host" ? "Host" : "Client"} mode.`);
+        renderCurrentPage(false);
+        showToast(
+          `Switched to ${store.mode === "host" ? "Host (Purple)" : "Client (Emerald)"} mode.`,
+          "success"
+        );
       } catch (err) {
         showToast(String(err), "error");
       }
     });
   });
 
-  document.getElementById("copy-code-btn")?.addEventListener("click", async () => {
+  const copyBtn = document.getElementById("copy-code-btn");
+  const copyLabel = copyBtn?.querySelector(".copy-label");
+  copyBtn?.addEventListener("click", async () => {
     const code = store.identity.endpointId;
     if (!code) {
       showToast("EndpointId is not ready yet.", "error");
@@ -93,7 +118,13 @@ function bindGlobalControls() {
     }
     try {
       await navigator.clipboard.writeText(code);
+      copyBtn.classList.add("copied");
+      if (copyLabel) copyLabel.textContent = "Copied!";
       showToast("Friend Code (EndpointId) copied!", "success");
+      window.setTimeout(() => {
+        copyBtn.classList.remove("copied");
+        if (copyLabel) copyLabel.textContent = "Copy Friend Code";
+      }, 1700);
     } catch {
       window.prompt("Copy your Friend Code (EndpointId):", code);
     }
@@ -108,7 +139,7 @@ async function subscribeBackendEvents() {
     }
     updateTopbar();
     if (store.route === "dashboard") {
-      renderCurrentPage();
+      renderCurrentPage(false);
     }
   });
 
@@ -119,7 +150,7 @@ async function subscribeBackendEvents() {
       if (payload.username) friend.username = payload.username;
       if (payload.lastSeenAt) friend.lastSeenAt = payload.lastSeenAt;
       if (store.route === "dashboard") {
-        renderCurrentPage();
+        renderCurrentPage(false);
       }
     }
   });
@@ -134,7 +165,7 @@ async function subscribeBackendEvents() {
     updateBadges();
     showToast(`Friend request from ${req.username}!`, "success");
     if (store.route === "friends") {
-      renderCurrentPage();
+      renderCurrentPage(false);
     }
   });
 
@@ -149,24 +180,21 @@ async function subscribeBackendEvents() {
     updateBadges();
     showToast(`${friend.username} accepted your friend request!`, "success");
     if (store.route === "dashboard" || store.route === "friends") {
-      renderCurrentPage();
+      renderCurrentPage(false);
     }
   });
 
-  // Phase 3: incoming Host approval modal (Gamepad / Mouse / Keyboard toggles).
   await listenEvent("photon://session-request", (prompt) => {
     openSessionModal(prompt);
   });
 
-  // Phase 3: live session + QUIC tunnel state banner updates.
   await listenEvent("photon://session-state", (session) => {
     store.activeSession = session || null;
     if (store.route === "dashboard") {
-      renderCurrentPage();
+      renderCurrentPage(false);
     }
   });
 
-  // Phase 4: surface clear toast if Sunshine/Moonlight sidecar binary isn't placed yet.
   await listenEvent("photon://sidecar-warning", (message) => {
     showToast(`Sidecar warning: ${message}`, "error");
   });
@@ -174,6 +202,7 @@ async function subscribeBackendEvents() {
 
 async function bootstrap() {
   bindGlobalControls();
+  updateNavIndicator();
   await subscribeBackendEvents();
   try {
     const payload = await api.getBootstrap();
@@ -189,7 +218,7 @@ async function bootstrap() {
   }
   updateTopbar();
   updateBadges();
-  renderCurrentPage();
+  renderCurrentPage(true);
 }
 
 bootstrap();

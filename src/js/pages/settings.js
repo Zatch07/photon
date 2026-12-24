@@ -10,6 +10,8 @@ const RESOLUTIONS = [
 
 const FPS_OPTIONS = [30, 60, 120, 144];
 
+const REFRESH_ICON = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
+
 /**
  * Settings page: Profile, Networking (Custom Relay URL), Streaming presets,
  * and Linux PipeWire App Audio Muting exclusions.
@@ -19,10 +21,13 @@ export function renderSettings(root, { rerender, updateTopbar }) {
   const currentRes = `${s.streaming.resolution.width}x${s.streaming.resolution.height}`;
   const excludedSet = new Set(s.excludedAudioApps || []);
 
-  // Merge live PipeWire streams (Phase 4) with any pre-saved exclusion names.
   const combinedApps = new Map();
   for (const app of store.audioApps || []) {
-    combinedApps.set(app.name, { name: app.name, meta: app.binary || "PipeWire stream", excluded: excludedSet.has(app.name) });
+    combinedApps.set(app.name, {
+      name: app.name,
+      meta: app.binary || "PipeWire stream",
+      excluded: excludedSet.has(app.name),
+    });
   }
   for (const name of excludedSet) {
     if (!combinedApps.has(name)) {
@@ -40,7 +45,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     </div>
 
     <form id="settings-form">
-      <section class="card">
+      <section class="card stagger" style="--i: 0">
         <h2 class="card-title">Profile</h2>
         <p class="card-desc">Auto-initialized from your PC hostname on first launch.</p>
         <div class="form-grid">
@@ -62,7 +67,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         </div>
       </section>
 
-      <section class="card">
+      <section class="card stagger" style="--i: 1">
         <h2 class="card-title">Networking (iroh)</h2>
         <p class="card-desc">Uses <code>presets::N0</code> public relays and UDP hole-punching by default.</p>
         <div class="field">
@@ -77,7 +82,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         </div>
       </section>
 
-      <section class="card">
+      <section class="card stagger" style="--i: 2">
         <h2 class="card-title">Streaming Presets</h2>
         <p class="card-desc">Applied to Sunshine (Host max bitrate) and Moonlight CLI flags (Client).</p>
         <div class="form-grid">
@@ -114,20 +119,23 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         </div>
       </section>
 
-      <div style="display: flex; justify-content: flex-end; margin-bottom: 18px;">
+      <div class="stagger" style="--i: 3; display: flex; justify-content: flex-end; margin-bottom: 18px;">
         <button class="btn btn-primary" type="submit">Save Settings</button>
       </div>
     </form>
 
-    <section class="card">
-      <div class="session-banner-top" style="margin-bottom: 6px;">
+    <section class="card stagger" style="--i: 4">
+      <div class="session-banner-top" style="margin-bottom: 8px;">
         <div>
           <h2 class="card-title">App Audio Muting (Linux PipeWire)</h2>
           <p class="card-desc" style="margin-bottom: 0;">
             Exclude voice apps (e.g. Discord) from Sunshine's <code>photon_capture</code> virtual sink so friends don't hear echo.
           </p>
         </div>
-        <button id="refresh-audio-btn" class="btn btn-secondary btn-sm" type="button">Refresh Streams</button>
+        <button id="refresh-audio-btn" class="btn btn-secondary btn-sm" type="button">
+          ${REFRESH_ICON}
+          <span>Refresh Streams</span>
+        </button>
       </div>
 
       <div class="form-row" style="margin-bottom: 12px;">
@@ -196,13 +204,18 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     }
   });
 
-  root.querySelector("#refresh-audio-btn")?.addEventListener("click", async () => {
+  root.querySelector("#refresh-audio-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.classList.add("is-spinning");
+    btn.disabled = true;
     try {
       store.audioApps = await api.listAudioApps();
       rerender();
       showToast("Refreshed PipeWire audio streams.");
     } catch (err) {
       showToast(String(err), "error");
+      btn.classList.remove("is-spinning");
+      btn.disabled = false;
     }
   });
 

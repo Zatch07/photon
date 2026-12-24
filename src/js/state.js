@@ -35,6 +35,17 @@ export function escapeHtml(value) {
     .replaceAll("'", "&#39;");
 }
 
+/** Attaches mouse-tracking specular spotlight coordinates to glass cards. */
+export function attachCardSpotlight(root) {
+  root.querySelectorAll(".friend-card").forEach((card) => {
+    card.addEventListener("pointermove", (e) => {
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+      card.style.setProperty("--my", `${e.clientY - rect.top}px`);
+    });
+  });
+}
+
 export function showToast(message, kind = "info") {
   const container = document.getElementById("toast-container");
   if (!container) return;
@@ -45,6 +56,7 @@ export function showToast(message, kind = "info") {
   container.appendChild(toast);
 
   window.setTimeout(() => {
-    toast.remove();
+    toast.classList.add("leaving");
+    window.setTimeout(() => toast.remove(), 240);
   }, 3200);
 }
