@@ -1,5 +1,6 @@
 // Lightweight wrapper around Tauri v2 global IPC (`withGlobalTauri: true`).
 const tauriCore = window.__TAURI__?.core;
+const tauriEvent = window.__TAURI__?.event;
 
 async function invoke(cmd, args = {}) {
   if (!tauriCore?.invoke) {
@@ -8,17 +9,25 @@ async function invoke(cmd, args = {}) {
   return tauriCore.invoke(cmd, args);
 }
 
+export async function listenEvent(eventName, handler) {
+  if (!tauriEvent?.listen) return () => {};
+  return tauriEvent.listen(eventName, (event) => handler(event.payload));
+}
+
 export const api = {
   getBootstrap: () => invoke("get_bootstrap"),
   getIdentity: () => invoke("get_identity"),
+  getNetworkStatus: () => invoke("get_network_status"),
   setMode: (mode) => invoke("set_mode", { mode }),
 
   listFriends: () => invoke("list_friends"),
+  refreshPresence: () => invoke("refresh_presence"),
   removeFriend: (endpointId) => invoke("remove_friend", { endpointId }),
 
   listFriendRequests: () => invoke("list_friend_requests"),
   sendFriendRequest: (endpointId, alias) =>
     invoke("send_friend_request", { endpointId, alias: alias || null }),
+  retryFriendRequest: (endpointId) => invoke("retry_friend_request", { endpointId }),
   acceptFriendRequest: (endpointId) => invoke("accept_friend_request", { endpointId }),
   rejectFriendRequest: (endpointId) => invoke("reject_friend_request", { endpointId }),
 

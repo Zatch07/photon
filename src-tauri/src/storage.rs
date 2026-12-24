@@ -453,6 +453,126 @@ impl Storage {
         Ok(())
     }
 
+    /// Records a verified incoming `FriendRequest` from a remote peer.
+    /// Returns `Some(record)` when stored/updated, or `None` if already friends.
+    pub fn upsert_incoming_friend_request(
+        &self,
+        raw_endpoint_id: &str,
+        raw_username: &str,
+    ) -> AppResult<Option<FriendRequestRecord>> {
+        let endpoint_id = validate_endpoint_id(raw_endpoint_id)?;
+        if self.is_friend(&endpoint_id)? {
+            return Ok(None);
+        }
+
+        let username = sanitize_username(raw_username, &endpoint_id);
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO friend_requests (endpoint_id, username, direction, state, created_at)
+             VALUES (?1, ?2, 'incoming', 'pending', ?3)
+             ON CONFLICT(endpoint_id) DO UPDATE SET
+               username = excluded.username,
+               direction = 'incoming',
+               state = 'pending',
+               created_at = excluded.created_at",
+            params![endpoint_id, username, now],
+        )?;
+
+        Ok(Some(FriendRequestRecord {
+            endpoint_id,
+            username,
+            direction: RequestDirection::Incoming,
+            state: RequestState::Pending,
+            created_at: now,
+        }))
+    }
+
+    /// Returns `true` if there is a pending outgoing request for `endpoint_id`.
+    pub fn has_pending_outgoing_request(&self, endpoint_id: &str) -> AppResult<bool> {
+        let conn = self.lock_conn()?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM friend_requests
+                 WHERE endpoint_id = ?1 AND direction = 'outgoing' AND state = 'pending'",
+                params![endpoint_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Promotes a pending outgoing friend request into `friends` upon receiving
+    /// a verified `FriendAccept` over `/stream-app/control/1`.
+    pub fn accept_friend_from_peer(
+        &self,
+        endpoint_id: &str,
+        raw_username: &str,
+    ) -> AppResult<Option<Friend>> {
+        let username = sanitize_username(raw_username, endpoint_id);
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM friend_requests
+                 WHERE endpoint_id = ?1 AND direction = 'outgoing' AND state = 'pending'",
+                params![endpoint_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        if exists.is_none() {
+            return Ok(None);
+        }
+
+        tx.execute(
+            "INSERT INTO friends (endpoint_id, username, added_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT(endpoint_id) DO UPDATE SET
+               username = excluded.username,
+               last_seen_at = excluded.last_seen_at",
+            params![endpoint_id, username, now],
+        )?;
+        tx.execute(
+            "UPDATE friend_requests SET state = 'accepted' WHERE endpoint_id = ?1",
+            params![endpoint_id],
+        )?;
+        tx.commit()?;
+
+        Ok(Some(Friend {
+            endpoint_id: endpoint_id.to_owned(),
+            username,
+            status: PresenceStatus::Online,
+            added_at: now.clone(),
+            last_seen_at: Some(now),
+        }))
+    }
+
+    /// Updates `last_seen_at` (and optionally synced display username) for a friend.
+    pub fn touch_friend_last_seen(
+        &self,
+        endpoint_id: &str,
+        raw_username: Option<&str>,
+    ) -> AppResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn()?;
+        if let Some(name) = raw_username.map(str::trim).filter(|s| !s.is_empty()) {
+            let clean = name.chars().take(48).collect::<String>();
+            conn.execute(
+                "UPDATE friends SET last_seen_at = ?1, username = ?2 WHERE endpoint_id = ?3",
+                params![now, clean, endpoint_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE friends SET last_seen_at = ?1 WHERE endpoint_id = ?2",
+                params![now, endpoint_id],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Updates a single PipeWire app audio exclusion rule.
     pub fn set_audio_app_excluded(&self, app_name: &str, excluded: bool) -> AppResult<Vec<String>> {
         let trimmed = app_name.trim();
@@ -508,6 +628,15 @@ fn short_id(endpoint_id: &str) -> String {
         format!("{}…{}", &endpoint_id[..6], &endpoint_id[endpoint_id.len() - 4..])
     } else {
         endpoint_id.to_owned()
+    }
+}
+
+fn sanitize_username(raw: &str, endpoint_id: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        short_id(endpoint_id)
+    } else {
+        trimmed.chars().take(48).collect()
     }
 }
 

@@ -1,19 +1,27 @@
-use tauri::State;
+use std::sync::Arc;
+
+use tauri::{AppHandle, State};
 
 use crate::audio;
 use crate::error::{AppError, AppResult};
 use crate::models::{
     AppMode, AppSettings, AudioAppStream, BootstrapPayload, Friend, FriendRequestRecord,
-    IdentityInfo, InputPermissions,
+    IdentityInfo, InputPermissions, NetworkStatusPayload, PresenceStatus, SendFriendRequestResult,
 };
+use crate::net::control;
+use crate::net::presence::sweep_presence;
+use crate::net::start_network;
 use crate::state::AppState;
 
-/// Loads the initial dashboard snapshot (identity, mode, settings, friends, requests).
+/// Loads the initial dashboard snapshot with live friend presence overlaid.
 #[tauri::command]
 pub async fn get_bootstrap(state: State<'_, AppState>) -> AppResult<BootstrapPayload> {
     let identity = state.storage.get_identity()?;
     let settings = state.storage.get_settings()?;
-    let friends = state.storage.list_friends()?;
+    let friends = state
+        .presence
+        .apply_to_friends(state.storage.list_friends()?)
+        .await;
     let friend_requests = state.storage.list_friend_requests()?;
     let mode = *state.mode.read().await;
     let network_ready = state.network.read().await.is_some();
@@ -34,6 +42,23 @@ pub fn get_identity(state: State<'_, AppState>) -> AppResult<IdentityInfo> {
     state.storage.get_identity()
 }
 
+/// Returns live status of the embedded `iroh::Endpoint` / `Router`.
+#[tauri::command]
+pub async fn get_network_status(state: State<'_, AppState>) -> AppResult<NetworkStatusPayload> {
+    let identity = state.storage.get_identity()?;
+    let guard = state.network.read().await;
+    let (ready, custom_relay_url) = match guard.as_ref() {
+        Some(handle) => (true, handle.custom_relay_url.clone()),
+        None => (false, state.storage.get_settings()?.custom_relay_url),
+    };
+    Ok(NetworkStatusPayload {
+        ready,
+        endpoint_id: identity.endpoint_id,
+        custom_relay_url,
+        error: None,
+    })
+}
+
 /// Switches between Host and Client operating modes and persists the preference.
 #[tauri::command]
 pub async fn set_mode(state: State<'_, AppState>, mode: AppMode) -> AppResult<AppMode> {
@@ -42,16 +67,33 @@ pub async fn set_mode(state: State<'_, AppState>, mode: AppMode) -> AppResult<Ap
     Ok(mode)
 }
 
-/// Returns the strictly whitelisted saved friends list.
+/// Returns the strictly whitelisted saved friends list with live presence dots.
 #[tauri::command]
-pub fn list_friends(state: State<'_, AppState>) -> AppResult<Vec<Friend>> {
-    state.storage.list_friends()
+pub async fn list_friends(state: State<'_, AppState>) -> AppResult<Vec<Friend>> {
+    let friends = state.storage.list_friends()?;
+    Ok(state.presence.apply_to_friends(friends).await)
 }
 
-/// Removes a friend from local storage.
+/// Triggers an immediate presence ping sweep over all saved friends.
 #[tauri::command]
-pub fn remove_friend(state: State<'_, AppState>, endpoint_id: String) -> AppResult<()> {
-    state.storage.remove_friend(&endpoint_id)
+pub async fn refresh_presence(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Friend>> {
+    let endpoint = state.network.read().await.as_ref().map(|h| h.endpoint.clone());
+    if let Some(ep) = endpoint {
+        sweep_presence(&app, &ep, &state.storage, &state.presence).await;
+    }
+    let friends = state.storage.list_friends()?;
+    Ok(state.presence.apply_to_friends(friends).await)
+}
+
+/// Removes a friend from local storage and clears their runtime presence entry.
+#[tauri::command]
+pub async fn remove_friend(state: State<'_, AppState>, endpoint_id: String) -> AppResult<()> {
+    state.storage.remove_friend(&endpoint_id)?;
+    state.presence.remove(&endpoint_id).await;
+    Ok(())
 }
 
 /// Lists pending incoming and outgoing friend requests.
@@ -60,23 +102,123 @@ pub fn list_friend_requests(state: State<'_, AppState>) -> AppResult<Vec<FriendR
     state.storage.list_friend_requests()
 }
 
-/// Validates and records an outgoing friend request.
-/// Phase 2 will also transmit `ControlMessage::FriendRequest` over iroh.
+/// Persists an outgoing friend request and transmits `ControlMessage::FriendRequest` over iroh.
+/// If the peer is currently offline, the request remains saved locally so it can be retried.
 #[tauri::command]
-pub fn send_friend_request(
+pub async fn send_friend_request(
     state: State<'_, AppState>,
     endpoint_id: String,
     alias: Option<String>,
-) -> AppResult<FriendRequestRecord> {
-    state
+) -> AppResult<SendFriendRequestResult> {
+    let request = state
         .storage
-        .create_outgoing_friend_request(&endpoint_id, alias.as_deref())
+        .create_outgoing_friend_request(&endpoint_id, alias.as_deref())?;
+    let identity = state.storage.get_identity()?;
+
+    let endpoint = state.network.read().await.as_ref().map(|h| h.endpoint.clone());
+    let Some(ep) = endpoint else {
+        return Ok(SendFriendRequestResult {
+            request,
+            delivered: false,
+            note: Some("P2P endpoint is still starting; request saved locally.".into()),
+        });
+    };
+
+    match control::send_friend_request(
+        &ep,
+        &request.endpoint_id,
+        &identity.endpoint_id,
+        &identity.username,
+    )
+    .await
+    {
+        Ok(()) => Ok(SendFriendRequestResult {
+            request,
+            delivered: true,
+            note: None,
+        }),
+        Err(err) => {
+            tracing::debug!(peer = %request.endpoint_id, %err, "FriendRequest not delivered yet");
+            Ok(SendFriendRequestResult {
+                request,
+                delivered: false,
+                note: Some(format!("Saved locally (peer unreachable right now): {err}")),
+            })
+        }
+    }
 }
 
-/// Accepts a pending friend request and saves the peer permanently.
+/// Retries delivering an existing pending outgoing friend request over iroh.
 #[tauri::command]
-pub fn accept_friend_request(state: State<'_, AppState>, endpoint_id: String) -> AppResult<Friend> {
-    state.storage.accept_friend_request(&endpoint_id)
+pub async fn retry_friend_request(
+    state: State<'_, AppState>,
+    endpoint_id: String,
+) -> AppResult<SendFriendRequestResult> {
+    if !state.storage.has_pending_outgoing_request(&endpoint_id)? {
+        return Err(AppError::NotFound(
+            "No pending outgoing request found for this EndpointId".into(),
+        ));
+    }
+    let identity = state.storage.get_identity()?;
+    let request = state
+        .storage
+        .list_friend_requests()?
+        .into_iter()
+        .find(|r| r.endpoint_id == endpoint_id)
+        .ok_or_else(|| AppError::NotFound("Pending request not found".into()))?;
+
+    let ep = state
+        .network
+        .read()
+        .await
+        .as_ref()
+        .map(|h| h.endpoint.clone())
+        .ok_or_else(|| AppError::Internal("P2P endpoint is not ready yet".into()))?;
+
+    control::send_friend_request(
+        &ep,
+        &endpoint_id,
+        &identity.endpoint_id,
+        &identity.username,
+    )
+    .await?;
+
+    Ok(SendFriendRequestResult {
+        request,
+        delivered: true,
+        note: None,
+    })
+}
+
+/// Accepts a pending friend request, saves the peer permanently, and replies with `FriendAccept`.
+#[tauri::command]
+pub async fn accept_friend_request(
+    state: State<'_, AppState>,
+    endpoint_id: String,
+) -> AppResult<Friend> {
+    let mut friend = state.storage.accept_friend_request(&endpoint_id)?;
+    let identity = state.storage.get_identity()?;
+
+    let endpoint = state.network.read().await.as_ref().map(|h| h.endpoint.clone());
+    if let Some(ep) = endpoint {
+        if control::send_friend_accept(
+            &ep,
+            &endpoint_id,
+            &identity.endpoint_id,
+            &identity.username,
+        )
+        .await
+        .is_ok()
+        {
+            state
+                .presence
+                .set_status(&endpoint_id, PresenceStatus::Online)
+                .await;
+            friend.status = PresenceStatus::Online;
+        }
+    }
+
+    Ok(friend)
 }
 
 /// Rejects (or cancels) a pending friend request.
@@ -91,16 +233,42 @@ pub fn get_settings(state: State<'_, AppState>) -> AppResult<AppSettings> {
     state.storage.get_settings()
 }
 
-/// Saves updated profile, networking, streaming, and audio exclusion settings.
+/// Saves updated settings. Restarts the `iroh::Endpoint` if `custom_relay_url` changed.
 #[tauri::command]
-pub fn update_settings(
+pub async fn update_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> AppResult<AppSettings> {
-    state.storage.update_settings(&settings)
+    let prev_relay = state.storage.get_settings()?.custom_relay_url;
+    let updated = state.storage.update_settings(&settings)?;
+
+    if updated.custom_relay_url != prev_relay {
+        tracing::info!(
+            prev = ?prev_relay,
+            next = ?updated.custom_relay_url,
+            "Custom relay URL changed; restarting iroh endpoint"
+        );
+        let old_handle = state.network.write().await.take();
+        if let Some(handle) = old_handle {
+            handle.shutdown().await;
+        }
+
+        let new_handle = start_network(
+            app,
+            Arc::clone(&state.storage),
+            Arc::clone(&state.presence),
+            Arc::clone(&state.mode),
+            updated.custom_relay_url.clone(),
+        )
+        .await?;
+        *state.network.write().await = Some(new_handle);
+    }
+
+    Ok(updated)
 }
 
-/// Lists active Linux PipeWire audio streams (empty placeholder on non-Linux or Phase 1).
+/// Lists active Linux PipeWire audio streams (empty placeholder on non-Linux or Phase 2).
 #[tauri::command]
 pub fn list_audio_apps(state: State<'_, AppState>) -> AppResult<Vec<AudioAppStream>> {
     let excluded = state.storage.get_settings()?.excluded_audio_apps;

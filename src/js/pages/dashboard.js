@@ -2,10 +2,10 @@ import { api } from "../api.js";
 import { escapeHtml, shortId, showToast, store } from "../state.js";
 
 /**
- * Dashboard view: strictly displays ONLY permanently saved friends.
- * Random network/LAN scanning is intentionally never performed.
+ * Dashboard view: strictly displays ONLY permanently saved friends with live
+ * Online/Offline presence dots powered by iroh `/stream-app/control/1`.
  */
-export function renderDashboard(root, { navigate }) {
+export function renderDashboard(root, { navigate, rerender }) {
   const isHost = store.mode === "host";
   const actionLabel = isHost ? "Invite to Stream" : "Request Session";
 
@@ -63,17 +63,19 @@ export function renderDashboard(root, { navigate }) {
         <h1 class="page-title">Dashboard</h1>
         <p class="page-subtitle">
           Mode: <strong>${isHost ? "Host (Sunshine)" : "Client (Moonlight)"}</strong>
-          · Showing saved friends only (${store.friends.length})
+          · Saved friends only (${store.friends.length})
         </p>
       </div>
+      <button id="refresh-presence-btn" class="btn btn-secondary btn-sm" type="button" ${store.networkReady ? "" : "disabled"}>
+        Refresh Presence
+      </button>
     </div>
 
     ${
       store.networkReady
         ? ""
         : `<div class="hint-box">
-             <strong>Phase 1 Local Shell:</strong> Identity and friend storage are active.
-             Live iroh Endpoint binding, friend request delivery, and Online/Offline presence pinging are scheduled for Phase 2.
+             <strong>Starting iroh P2P endpoint…</strong> Connecting to configured relay so friend requests and presence pings can run.
            </div>`
     }
 
@@ -82,6 +84,20 @@ export function renderDashboard(root, { navigate }) {
 
   root.querySelector("#go-friends-btn")?.addEventListener("click", () => {
     navigate("friends");
+  });
+
+  root.querySelector("#refresh-presence-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Pinging…";
+    try {
+      store.friends = await api.refreshPresence();
+      rerender();
+    } catch (err) {
+      showToast(String(err), "error");
+      btn.disabled = false;
+      btn.textContent = "Refresh Presence";
+    }
   });
 
   root.querySelectorAll(".session-btn").forEach((btn) => {

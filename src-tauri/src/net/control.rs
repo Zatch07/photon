@@ -1,0 +1,378 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use iroh::{
+    endpoint::Connection,
+    protocol::{AcceptError, ProtocolHandler},
+    Endpoint, EndpointId,
+};
+use tauri::{AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
+use tokio::sync::RwLock;
+
+use crate::error::{AppError, AppResult};
+use crate::models::{AppMode, PresenceStatus};
+use crate::net::presence::{PresenceTracker, PresenceUpdatePayload, EVENT_PRESENCE_UPDATED};
+use crate::net::protocol::{
+    decode_message, encode_message, ControlMessage, SessionResponse, MAX_CONTROL_MSG_BYTES,
+};
+use crate::net::CONTROL_ALPN;
+use crate::storage::Storage;
+
+pub const EVENT_FRIEND_REQUEST: &str = "photon://friend-request";
+pub const EVENT_FRIEND_ACCEPTED: &str = "photon://friend-accepted";
+
+const CONTROL_CALL_TIMEOUT: Duration = Duration::from_secs(8);
+const CLOSE_CODE_UNAUTHORIZED: u32 = 403;
+
+/// Handles incoming `/stream-app/control/1` connections over iroh.
+///
+/// Security model (strict friends-only whitelist):
+/// - Unknown `EndpointId`s are dropped unless they send an explicit
+///   `FriendRequest` (or a `FriendAccept` matching a pending outgoing request).
+/// - Claimed `endpoint_id` fields inside JSON are verified against the
+///   cryptographically authenticated QUIC `connection.remote_id()`.
+#[derive(Clone)]
+pub struct ControlHandler {
+    app: AppHandle,
+    storage: Arc<Storage>,
+    presence: Arc<PresenceTracker>,
+    mode: Arc<RwLock<AppMode>>,
+}
+
+impl std::fmt::Debug for ControlHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlHandler").finish_non_exhaustive()
+    }
+}
+
+impl ControlHandler {
+    pub fn new(
+        app: AppHandle,
+        storage: Arc<Storage>,
+        presence: Arc<PresenceTracker>,
+        mode: Arc<RwLock<AppMode>>,
+    ) -> Self {
+        Self {
+            app,
+            storage,
+            presence,
+            mode,
+        }
+    }
+
+    async fn handle_message(
+        &self,
+        remote_id: EndpointId,
+        msg: ControlMessage,
+    ) -> Result<Option<ControlMessage>, &'static [u8]> {
+        let remote_str = remote_id.to_string();
+        let is_friend = self.storage.is_friend(&remote_str).unwrap_or(false);
+
+        match msg {
+            ControlMessage::FriendRequest {
+                endpoint_id,
+                username,
+            } => {
+                if endpoint_id != remote_str {
+                    tracing::warn!(
+                        remote = %remote_str,
+                        claimed = %endpoint_id,
+                        "Dropping spoofed FriendRequest"
+                    );
+                    return Err(b"endpoint-id-mismatch");
+                }
+
+                if is_friend {
+                    let _ = self
+                        .storage
+                        .touch_friend_last_seen(&remote_str, Some(&username));
+                    return Ok(Some(ControlMessage::Ack {
+                        accepted: true,
+                        message: Some("Already friends".into()),
+                    }));
+                }
+
+                match self
+                    .storage
+                    .upsert_incoming_friend_request(&remote_str, &username)
+                {
+                    Ok(Some(record)) => {
+                        tracing::info!(peer = %remote_str, user = %record.username, "Received friend request");
+                        let _ = self.app.emit(EVENT_FRIEND_REQUEST, &record);
+                        notify(
+                            &self.app,
+                            "Photon — Friend Request",
+                            &format!("{} wants to add you as a friend.", record.username),
+                        );
+                        Ok(Some(ControlMessage::Ack {
+                            accepted: true,
+                            message: None,
+                        }))
+                    }
+                    Ok(None) => Ok(Some(ControlMessage::Ack {
+                        accepted: true,
+                        message: None,
+                    })),
+                    Err(err) => {
+                        tracing::warn!(%err, "Failed to persist incoming friend request");
+                        Err(b"storage-error")
+                    }
+                }
+            }
+
+            ControlMessage::FriendAccept {
+                endpoint_id,
+                username,
+            } => {
+                if endpoint_id != remote_str {
+                    tracing::warn!(
+                        remote = %remote_str,
+                        claimed = %endpoint_id,
+                        "Dropping spoofed FriendAccept"
+                    );
+                    return Err(b"endpoint-id-mismatch");
+                }
+
+                let allowed = is_friend
+                    || self
+                        .storage
+                        .has_pending_outgoing_request(&remote_str)
+                        .unwrap_or(false);
+                if !allowed {
+                    tracing::warn!(remote = %remote_str, "Dropping unsolicited FriendAccept");
+                    return Err(b"no-pending-request");
+                }
+
+                if let Ok(Some(friend)) =
+                    self.storage.accept_friend_from_peer(&remote_str, &username)
+                {
+                    self.presence
+                        .set_status(&remote_str, PresenceStatus::Online)
+                        .await;
+                    let _ = self.app.emit(EVENT_FRIEND_ACCEPTED, &friend);
+                    notify(
+                        &self.app,
+                        "Photon — Friend Accepted",
+                        &format!("{} accepted your friend request.", friend.username),
+                    );
+                }
+
+                Ok(Some(ControlMessage::Ack {
+                    accepted: true,
+                    message: None,
+                }))
+            }
+
+            // Everything below requires strict whitelist membership.
+            ControlMessage::PresencePing { timestamp_ms } => {
+                if !is_friend {
+                    tracing::warn!(remote = %remote_str, "Dropping PresencePing from non-friend");
+                    return Err(b"not-a-friend");
+                }
+
+                let now = Utc::now().to_rfc3339();
+                let _ = self.storage.touch_friend_last_seen(&remote_str, None);
+                if self
+                    .presence
+                    .set_status(&remote_str, PresenceStatus::Online)
+                    .await
+                {
+                    let _ = self.app.emit(
+                        EVENT_PRESENCE_UPDATED,
+                        PresenceUpdatePayload {
+                            endpoint_id: remote_str,
+                            status: PresenceStatus::Online,
+                            username: None,
+                            last_seen_at: Some(now),
+                        },
+                    );
+                }
+
+                let my_username = self
+                    .storage
+                    .get_identity()
+                    .map(|i| i.username)
+                    .unwrap_or_else(|_| "photon-pc".into());
+                let my_mode = *self.mode.read().await;
+
+                Ok(Some(ControlMessage::PresencePong {
+                    timestamp_ms,
+                    username: my_username,
+                    mode: my_mode,
+                }))
+            }
+
+            ControlMessage::SessionRequest { session_id, .. } => {
+                if !is_friend {
+                    tracing::warn!(remote = %remote_str, "Dropping SessionRequest from non-friend");
+                    return Err(b"not-a-friend");
+                }
+                // Phase 3 will pop the native notification + Host approval modal.
+                Ok(Some(ControlMessage::SessionResponse(
+                    SessionResponse::Declined {
+                        session_id,
+                        reason: Some("Session signaling is enabled in Phase 3.".into()),
+                    },
+                )))
+            }
+
+            other => {
+                if !is_friend {
+                    tracing::warn!(remote = %remote_str, ?other, "Dropping control message from non-friend");
+                    return Err(b"not-a-friend");
+                }
+                Ok(Some(ControlMessage::Ack {
+                    accepted: true,
+                    message: None,
+                }))
+            }
+        }
+    }
+}
+
+impl ProtocolHandler for ControlHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let remote_id = connection.remote_id();
+
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        let raw = recv
+            .read_to_end(MAX_CONTROL_MSG_BYTES)
+            .await
+            .map_err(AcceptError::from_err)?;
+        let msg = decode_message(&raw).map_err(|e| {
+            AcceptError::from_err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                e.to_string(),
+            ))
+        })?;
+
+        match self.handle_message(remote_id, msg).await {
+            Ok(Some(reply)) => {
+                let bytes = encode_message(&reply).map_err(|e| {
+                    AcceptError::from_err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        e.to_string(),
+                    ))
+                })?;
+                send.write_all(&bytes).await.map_err(AcceptError::from_err)?;
+                send.finish().map_err(AcceptError::from_err)?;
+                // Allow the peer to finish reading before the connection drops.
+                let _ = tokio::time::timeout(Duration::from_secs(2), connection.closed()).await;
+            }
+            Ok(None) => {
+                send.finish().map_err(AcceptError::from_err)?;
+            }
+            Err(reason) => {
+                connection.close(CLOSE_CODE_UNAUTHORIZED.into(), reason);
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Sends a single JSON request/response message over `/stream-app/control/1`.
+pub async fn send_control_message(
+    endpoint: &Endpoint,
+    peer_id_str: &str,
+    msg: &ControlMessage,
+    timeout: Duration,
+) -> AppResult<ControlMessage> {
+    let peer_id: EndpointId = peer_id_str
+        .trim()
+        .parse()
+        .map_err(|e| AppError::InvalidInput(format!("Invalid EndpointId: {e}")))?;
+
+    let payload = encode_message(msg)?;
+
+    tokio::time::timeout(timeout, async move {
+        let conn = endpoint
+            .connect(peer_id, CONTROL_ALPN)
+            .await
+            .map_err(|e| AppError::Internal(format!("Could not connect to peer: {e}")))?;
+
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to open control stream: {e}")))?;
+
+        send.write_all(&payload)
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to send control message: {e}")))?;
+        send.finish()
+            .map_err(|e| AppError::Internal(format!("Failed to finish control stream: {e}")))?;
+
+        let resp_bytes = recv
+            .read_to_end(MAX_CONTROL_MSG_BYTES)
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to read control reply: {e}")))?;
+
+        conn.close(0u32.into(), b"done");
+        decode_message(&resp_bytes)
+    })
+    .await
+    .map_err(|_| AppError::Internal("Control request timed out (peer may be offline)".into()))?
+}
+
+/// Sends a `FriendRequest` to a remote peer.
+pub async fn send_friend_request(
+    endpoint: &Endpoint,
+    target_endpoint_id: &str,
+    my_endpoint_id: &str,
+    my_username: &str,
+) -> AppResult<()> {
+    let msg = ControlMessage::FriendRequest {
+        endpoint_id: my_endpoint_id.to_owned(),
+        username: my_username.to_owned(),
+    };
+    match send_control_message(endpoint, target_endpoint_id, &msg, CONTROL_CALL_TIMEOUT).await? {
+        ControlMessage::Ack { accepted: true, .. } => Ok(()),
+        ControlMessage::Ack {
+            accepted: false,
+            message,
+        } => Err(AppError::Internal(
+            message.unwrap_or_else(|| "Friend request rejected by peer".into()),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Sends a `FriendAccept` back to the peer whose request we just accepted.
+pub async fn send_friend_accept(
+    endpoint: &Endpoint,
+    target_endpoint_id: &str,
+    my_endpoint_id: &str,
+    my_username: &str,
+) -> AppResult<()> {
+    let msg = ControlMessage::FriendAccept {
+        endpoint_id: my_endpoint_id.to_owned(),
+        username: my_username.to_owned(),
+    };
+    let _ = send_control_message(endpoint, target_endpoint_id, &msg, CONTROL_CALL_TIMEOUT).await?;
+    Ok(())
+}
+
+/// Sends a `PresencePing` and returns the peer's `(username, mode)` on `PresencePong`.
+pub async fn ping_peer(
+    endpoint: &Endpoint,
+    target_endpoint_id: &str,
+    timeout: Duration,
+) -> AppResult<(String, AppMode)> {
+    let msg = ControlMessage::PresencePing {
+        timestamp_ms: Utc::now().timestamp_millis(),
+    };
+    match send_control_message(endpoint, target_endpoint_id, &msg, timeout).await? {
+        ControlMessage::PresencePong { username, mode, .. } => Ok((username, mode)),
+        other => Err(AppError::Internal(format!(
+            "Unexpected presence response: {other:?}"
+        ))),
+    }
+}
+
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    if let Err(err) = app.notification().builder().title(title).body(body).show() {
+        tracing::debug!(%err, "Native notification could not be displayed");
+    }
+}

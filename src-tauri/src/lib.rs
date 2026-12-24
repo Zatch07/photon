@@ -7,9 +7,13 @@ pub mod sidecar;
 pub mod state;
 pub mod storage;
 
-use tauri::{Manager, RunEvent};
+use std::sync::Arc;
+
+use tauri::{Emitter, Manager, RunEvent};
 use tracing_subscriber::EnvFilter;
 
+use crate::models::NetworkStatusPayload;
+use crate::net::{start_network, EVENT_NETWORK_STATUS};
 use crate::state::AppState;
 use crate::storage::Storage;
 
@@ -32,24 +36,65 @@ pub fn run() {
             let storage = Storage::open(&db_path)?;
 
             let identity = storage.get_identity()?;
+            let relay_override = storage.get_settings()?.custom_relay_url;
             tracing::info!(
                 username = %identity.username,
                 endpoint_id = %identity.endpoint_id,
                 db = %db_path.display(),
-                "Photon Phase 1 initialized"
+                "Photon Phase 2 initialized"
             );
 
-            app.manage(AppState::new(storage));
+            let state = AppState::new(storage);
+            let storage_arc = Arc::clone(&state.storage);
+            let presence_arc = Arc::clone(&state.presence);
+            let mode_arc = Arc::clone(&state.mode);
+            app.manage(state);
+
+            // Spawn the iroh Endpoint & Router asynchronously so the window opens immediately.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                match start_network(
+                    handle.clone(),
+                    storage_arc,
+                    presence_arc,
+                    mode_arc,
+                    relay_override.clone(),
+                )
+                .await
+                {
+                    Ok(net_handle) => {
+                        if let Some(app_state) = handle.try_state::<AppState>() {
+                            *app_state.network.write().await = Some(net_handle);
+                        }
+                    }
+                    Err(err) => {
+                        tracing::error!(%err, "Failed to start iroh P2P network");
+                        let _ = handle.emit(
+                            EVENT_NETWORK_STATUS,
+                            NetworkStatusPayload {
+                                ready: false,
+                                endpoint_id: identity.endpoint_id,
+                                custom_relay_url: relay_override,
+                                error: Some(err.to_string()),
+                            },
+                        );
+                    }
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap,
             commands::get_identity,
+            commands::get_network_status,
             commands::set_mode,
             commands::list_friends,
+            commands::refresh_presence,
             commands::remove_friend,
             commands::list_friend_requests,
             commands::send_friend_request,
+            commands::retry_friend_request,
             commands::accept_friend_request,
             commands::reject_friend_request,
             commands::get_settings,
@@ -67,6 +112,16 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 // Guarantee clean teardown of Sunshine / Moonlight sidecars on exit.
                 state.sidecars.stop_all();
+            }
+            if matches!(event, RunEvent::Exit) {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let net_opt = tauri::async_runtime::block_on(async {
+                        state.network.write().await.take()
+                    });
+                    if let Some(net) = net_opt {
+                        tauri::async_runtime::block_on(net.shutdown());
+                    }
+                }
             }
         }
     });

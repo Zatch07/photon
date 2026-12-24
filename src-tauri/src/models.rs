@@ -169,3 +169,22 @@ pub struct IncomingSessionPrompt {
     pub requested_mode: AppMode,
     pub suggested_permissions: InputPermissions,
 }
+
+/// Result of creating/sending an outgoing friend request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendFriendRequestResult {
+    pub request: FriendRequestRecord,
+    pub delivered: bool,
+    pub note: Option<String>,
+}
+
+/// Live P2P endpoint status sent to the frontend.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStatusPayload {
+    pub ready: bool,
+    pub endpoint_id: String,
+    pub custom_relay_url: Option<String>,
+    pub error: Option<String>,
+}

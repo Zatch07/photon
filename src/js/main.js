@@ -1,4 +1,4 @@
-import { api } from "./api.js";
+import { api, listenEvent } from "./api.js";
 import { renderDashboard } from "./pages/dashboard.js";
 import { renderFriends } from "./pages/friends.js";
 import { renderSettings } from "./pages/settings.js";
@@ -19,7 +19,7 @@ function updateTopbar() {
     sidebarIdEl.title = store.identity.endpointId || "";
   }
   if (networkBadge) {
-    networkBadge.textContent = store.networkReady ? "P2P Ready" : "Local Shell";
+    networkBadge.textContent = store.networkReady ? "P2P Online" : "Starting P2P…";
     networkBadge.className = store.networkReady ? "badge badge-online" : "badge badge-muted";
   }
 
@@ -98,8 +98,63 @@ function bindGlobalControls() {
   });
 }
 
+async function subscribeBackendEvents() {
+  await listenEvent("photon://network-status", (payload) => {
+    store.networkReady = Boolean(payload?.ready);
+    if (payload?.error) {
+      showToast(`P2P network error: ${payload.error}`, "error");
+    }
+    updateTopbar();
+    if (store.route === "dashboard") {
+      renderCurrentPage();
+    }
+  });
+
+  await listenEvent("photon://presence", (payload) => {
+    const friend = store.friends.find((f) => f.endpointId === payload.endpointId);
+    if (friend) {
+      friend.status = payload.status;
+      if (payload.username) friend.username = payload.username;
+      if (payload.lastSeenAt) friend.lastSeenAt = payload.lastSeenAt;
+      if (store.route === "dashboard") {
+        renderCurrentPage();
+      }
+    }
+  });
+
+  await listenEvent("photon://friend-request", (req) => {
+    const idx = store.friendRequests.findIndex((r) => r.endpointId === req.endpointId);
+    if (idx >= 0) {
+      store.friendRequests[idx] = req;
+    } else {
+      store.friendRequests.unshift(req);
+    }
+    updateBadges();
+    showToast(`Friend request from ${req.username}!`, "success");
+    if (store.route === "friends") {
+      renderCurrentPage();
+    }
+  });
+
+  await listenEvent("photon://friend-accepted", async (friend) => {
+    store.friendRequests = store.friendRequests.filter((r) => r.endpointId !== friend.endpointId);
+    const idx = store.friends.findIndex((f) => f.endpointId === friend.endpointId);
+    if (idx >= 0) {
+      store.friends[idx] = friend;
+    } else {
+      store.friends.push(friend);
+    }
+    updateBadges();
+    showToast(`${friend.username} accepted your friend request!`, "success");
+    if (store.route === "dashboard" || store.route === "friends") {
+      renderCurrentPage();
+    }
+  });
+}
+
 async function bootstrap() {
   bindGlobalControls();
+  await subscribeBackendEvents();
   try {
     const payload = await api.getBootstrap();
     store.identity = payload.identity;

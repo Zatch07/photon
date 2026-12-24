@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::models::{AppMode, InputPermissions};
+use crate::net::presence::PresenceTracker;
 use crate::net::NetworkHandle;
 use crate::sidecar::SidecarManager;
 use crate::storage::Storage;
@@ -10,7 +11,8 @@ use crate::storage::Storage;
 /// Shared application state managed by Tauri.
 pub struct AppState {
     pub storage: Arc<Storage>,
-    pub mode: RwLock<AppMode>,
+    pub mode: Arc<RwLock<AppMode>>,
+    pub presence: Arc<PresenceTracker>,
     pub network: RwLock<Option<NetworkHandle>>,
     pub sidecars: SidecarManager,
     pub active_session: RwLock<Option<ActiveSession>>,
@@ -35,7 +37,8 @@ impl AppState {
 
         Self {
             storage: Arc::new(storage),
-            mode: RwLock::new(initial_mode),
+            mode: Arc::new(RwLock::new(initial_mode)),
+            presence: Arc::new(PresenceTracker::new()),
             network: RwLock::new(None),
             sidecars: SidecarManager::new(),
             active_session: RwLock::new(None),

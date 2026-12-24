@@ -4,8 +4,8 @@ Lightweight, low-CPU desktop P2P game streaming app built with **Rust**, **Tauri
 
 ## Build Status
 
-- [x] **Phase 1:** Tauri v2 scaffold, Rust module layout, SQLite persistence (`identity`, `settings`, `friends`, `friend_requests`, `excluded_audio_apps`), `externalBin` sidecar configuration, and 3-page UI shell (**Dashboard**, **Friends**, **Settings**).
-- [ ] **Phase 2:** Persistent `iroh::Endpoint` (`presets::N0` + optional custom relay override), `/stream-app/control/1` router, Friend Request handshake, and live Online/Offline presence pinging.
+- [x] **Phase 1:** Tauri v2 scaffold, Rust module layout, SQLite persistence (`identity`, `settings`, `friends`, `friend_requests`, `excluded_audio_apps`), `externalBin` sidecar configuration, and 3-page UI shell (**Dashboard**, **Friends**, **Settings**). *(tag: `phase-1`)*
+- [x] **Phase 2:** Persistent `iroh::Endpoint` (`presets::N0` + optional custom relay override), `/stream-app/control/1` router with strict whitelist + sender verification, `FriendRequest` / `FriendAccept` flow, native notifications, and live Online/Offline presence pinging. *(tag: `phase-2`)*
 - [ ] **Phase 3:** Native notification + Host `SessionRequest` approval modal (Gamepad/Mouse/Keyboard toggles) and `/stream-app/tunnel/1` QUIC TCP stream + UDP datagram forwarder.
 - [ ] **Phase 4:** `sunshine` & `moonlight` sidecar orchestration, automated pairing, and Linux PipeWire app audio exclusion (`pw-dump`).
 
