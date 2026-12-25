@@ -14,8 +14,8 @@ No accounts, no port forwarding, no public server browser, and no random PCs on 
   - **TCP (`47984`, `47989`, `48010`)** forwarded over bidirectional QUIC streams.
   - **UDP (`47998`–`48000`, `48002`, `48010`)** forwarded over **unreliable QUIC datagrams** (no TCP head-of-line blocking lag) with `--packet-size 1024`.
 - **One-Way Client → Host Control:** Friends in **Client** mode request access; the **Host** approves or declines with **Gamepad**, **Mouse**, and **Keyboard** permission toggles enforced directly in Sunshine's config.
-- **Fast Connects (~3–5s on repeat sessions):**
-  - Pre-warms Sunshine in the background when entering **Host** mode (only when port `47989` is free; never mutes Windows apps while idling).
+- **On-Demand Engine Lifecycle & Fast Repeat Connects:**
+  - Spawns Sunshine only when a Host accepts a session request (never idles in the background), and tears it down cleanly on disconnect, mode switch, or exit.
   - Runs Moonlight inside an **isolated per-friend `portable.dat` profile** so your personal Moonlight config is untouched, different friends never collide over `127.0.0.1`, and already-paired friends skip re-pairing automatically (with self-healing re-pair fallback).
 - **Automated Pairing (Zero Manual PINs):** Uses Sunshine's local `127.0.0.1:47990` HTTPS API to auto-approve pairing requests, cleans stale in-memory entries via `/api/clients/unpair`, deduplicates `sunshine_state.json`, and closes Moonlight's blocking pairing dialog automatically.
 - **Per-App Audio Muting / Exclusion:**
@@ -94,7 +94,7 @@ On first launch, Photon checks whether **Sunshine** and **Moonlight** are instal
 ## Connecting Two PCs
 
 1. **Add each other once:** Copy your Friend Code (`EndpointId`) from the top bar → send it to your friend → paste theirs in **Friends** → **Send Request** → accept on the other PC.
-2. **Host PC:** Toggle the top bar to **Host**. Wait a moment until the hero card shows **`Sunshine Warm`** (optional, pre-warms Sunshine for instant connects).
+2. **Host PC:** Toggle the top bar to **Host**. Sunshine starts automatically when you accept a connection request.
 3. **Client PC:** Toggle the top bar to **Client**. Find your online friend on the **Dashboard** and click **`Request Session`**.
 4. **Host PC:** Review the popup modal, toggle **Gamepad / Mouse / Keyboard** permissions, and click **`Accept Session`** once.
 5. **Stream starts automatically:** Photon pairs in an isolated profile, closes the pairing dialog on its own, and launches Moonlight straight into your Host's desktop. Repeat sessions skip re-pairing and connect in **~3–5 seconds**.

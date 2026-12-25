@@ -11,7 +11,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tokio::task::AbortHandle;
@@ -21,37 +21,8 @@ use crate::error::{AppError, AppResult};
 use crate::logging::record_process_line;
 use crate::models::{InputPermissions, StreamingSettings};
 
-pub const EVENT_SUNSHINE_STATE: &str = "photon://sunshine-state";
-
 const MOONLIGHT_ORG_DIR: &str = "Moonlight Game Streaming Project";
 const MOONLIGHT_INI_FILE: &str = "Moonlight.ini";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct WarmConfig {
-    permissions: InputPermissions,
-    bitrate_kbps: u32,
-    width: u32,
-    height: u32,
-    fps: u32,
-    excluded_audio_apps: Vec<String>,
-}
-
-impl WarmConfig {
-    fn from_inputs(
-        permissions: InputPermissions,
-        streaming: &StreamingSettings,
-        excluded_audio_apps: &[String],
-    ) -> Self {
-        Self {
-            permissions,
-            bitrate_kbps: streaming.bitrate_kbps,
-            width: streaming.resolution.width,
-            height: streaming.resolution.height,
-            fps: streaming.fps,
-            excluded_audio_apps: excluded_audio_apps.to_vec(),
-        }
-    }
-}
 
 enum RunningProcess {
     Sidecar(CommandChild),
@@ -88,7 +59,6 @@ pub struct SidecarManager {
     sunshine_child: Mutex<Option<RunningProcess>>,
     moonlight_child: Mutex<Option<RunningProcess>>,
     pairing_task: Mutex<Option<AbortHandle>>,
-    warm_config: Mutex<Option<WarmConfig>>,
     sunshine_lock: tokio::sync::Mutex<()>,
 }
 
@@ -120,93 +90,48 @@ impl SidecarManager {
             .unwrap_or(false)
     }
 
-    /// Pre-warms Sunshine in the background when entering Host mode (default permissions all ON)
-    /// so incoming friend sessions connect almost instantaneously. Does NOT mute Windows apps
-    /// while idle — muting only applies once a session is actually accepted.
-    pub async fn prewarm_sunshine_host(
-        &self,
-        app: &AppHandle,
-        streaming: &StreamingSettings,
-        excluded_audio_apps: &[String],
-    ) {
-        let default_perms = InputPermissions {
-            gamepad: true,
-            mouse: true,
-            keyboard: true,
-        };
-        let target_cfg = WarmConfig::from_inputs(default_perms, streaming, excluded_audio_apps);
-
-        let _guard = self.sunshine_lock.lock().await;
-        if self.is_warm_sunshine_reusable(&target_cfg) {
-            let _ = app.emit(EVENT_SUNSHINE_STATE, "warm");
-            return;
-        }
-        if crate::net::tunnel::is_local_port_in_use(47989).await {
-            tracing::debug!("Skipping Sunshine pre-warm because port 47989 is already in use");
-            let _ = app.emit(EVENT_SUNSHINE_STATE, "idle");
-            return;
-        }
-
-        let _ = app.emit(EVENT_SUNSHINE_STATE, "warming");
-        #[cfg(target_os = "linux")]
-        let virtual_sink = if !excluded_audio_apps.is_empty() {
-            Some(crate::audio::PHOTON_VIRTUAL_SINK.to_owned())
-        } else {
-            None
-        };
-        #[cfg(not(target_os = "linux"))]
-        let virtual_sink: Option<String> = None;
-        match self
-            .spawn_sunshine_locked(app, default_perms, streaming, virtual_sink.as_deref())
-            .await
-        {
-            Ok(()) => {
-                if let Ok(mut wc) = self.warm_config.lock() {
-                    *wc = Some(target_cfg);
-                }
-                tracing::info!("Pre-warmed Sunshine host and ready on 127.0.0.1:47989");
-                let _ = app.emit(EVENT_SUNSHINE_STATE, "warm");
-            }
-            Err(err) => {
-                tracing::debug!(%err, "Sunshine pre-warm skipped/failed");
-                let _ = app.emit(EVENT_SUNSHINE_STATE, "idle");
-            }
-        }
-    }
-
-    fn is_warm_sunshine_reusable(&self, target: &WarmConfig) -> bool {
-        let matches = self
-            .warm_config
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .is_some_and(|c| c == *target);
-        if !matches {
-            return false;
-        }
-        if let Ok(mut guard) = self.sunshine_child.lock() {
-            if let Some(proc) = guard.as_mut() {
-                return matches!(proc.try_wait(), Ok(None));
-            }
-        }
-        false
-    }
-
-    async fn spawn_sunshine_locked(
+    /// Configures & spawns Sunshine strictly on an accepted connection request,
+    /// applies per-app audio muting/exclusion, and starts the auto-pairing watcher.
+    pub async fn start_sunshine_host(
         &self,
         app: &AppHandle,
         permissions: InputPermissions,
         streaming: &StreamingSettings,
-        virtual_sink: Option<&str>,
-    ) -> AppResult<()> {
+        excluded_audio_apps: &[String],
+        peer_username: String,
+    ) -> AppResult<String> {
+        // Serialize Sunshine restarts so concurrent requests never kill each other mid-boot.
+        let _guard = self.sunshine_lock.lock().await;
+        self.stop_sunshine();
+
+        // Fail immediately if a standalone Sunshine instance already owns port 47989.
+        if crate::net::tunnel::is_local_port_in_use(47989).await {
+            let hint = if crate::net::tunnel::is_sunshine_service_running() {
+                "Stop standalone SunshineService first (Admin PowerShell: Stop-Service SunshineService -Force; Set-Service SunshineService -StartupType Manual)."
+            } else if cfg!(windows) {
+                "Close the other running Sunshine instance before hosting with Photon."
+            } else {
+                "Stop the other running Sunshine instance (e.g. systemctl --user stop sunshine) before hosting with Photon."
+            };
+            return Err(AppError::Conflict(format!(
+                "Port 47989 is already in use on this PC. {hint}"
+            )));
+        }
+
         let runtime_dir = app
             .path()
             .app_data_dir()
             .map_err(|e| AppError::Internal(format!("Failed to resolve app data dir: {e}")))?
             .join("sunshine");
 
-        let (conf_path, creds) =
-            sunshine::prepare_sunshine_files(&runtime_dir, permissions, streaming, virtual_sink)?;
+        // Apply per-app audio muting / PipeWire loopback now that a session is actually accepted.
+        let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps);
+        let (conf_path, creds) = sunshine::prepare_sunshine_files(
+            &runtime_dir,
+            permissions,
+            streaming,
+            virtual_sink.as_deref(),
+        )?;
 
         let conf_arg = conf_path.to_string_lossy().to_string();
         let proc = if let Some(system_bin) = deps::find_sunshine() {
@@ -262,76 +187,6 @@ impl SidecarManager {
             elapsed_s = started_at.elapsed().as_secs(),
             "Sunshine is ready and accepting connections on 127.0.0.1:47989"
         );
-        Ok(())
-    }
-
-    /// Configures & spawns Sunshine (reusing pre-warmed instance immediately when config matches),
-    /// applies per-app audio muting/exclusion, and starts the auto-pairing watcher.
-    pub async fn start_sunshine_host(
-        &self,
-        app: &AppHandle,
-        permissions: InputPermissions,
-        streaming: &StreamingSettings,
-        excluded_audio_apps: &[String],
-        peer_username: String,
-    ) -> AppResult<String> {
-        let requested_cfg =
-            WarmConfig::from_inputs(permissions, streaming, excluded_audio_apps);
-
-        // Serialize Sunshine restarts so concurrent requests never kill each other mid-boot.
-        let _guard = self.sunshine_lock.lock().await;
-
-        let runtime_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| AppError::Internal(format!("Failed to resolve app data dir: {e}")))?
-            .join("sunshine");
-
-        // Apply per-app audio muting / PipeWire loopback now that a session is actually accepted.
-        let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps);
-
-        let reused = self.is_warm_sunshine_reusable(&requested_cfg)
-            && crate::net::tunnel::is_local_port_in_use(47989).await;
-
-        let creds = if reused {
-            tracing::info!("Reusing pre-warmed Sunshine instance (0s startup wait)");
-            let (_, creds) = sunshine::prepare_sunshine_files(
-                &runtime_dir,
-                permissions,
-                streaming,
-                virtual_sink.as_deref(),
-            )?;
-            creds
-        } else {
-            self.stop_sunshine();
-            // Fail immediately if a standalone Sunshine instance already owns port 47989.
-            if crate::net::tunnel::is_local_port_in_use(47989).await {
-                let hint = if crate::net::tunnel::is_sunshine_service_running() {
-                    "Stop standalone SunshineService first (Admin PowerShell: Stop-Service SunshineService -Force; Set-Service SunshineService -StartupType Manual)."
-                } else if cfg!(windows) {
-                    "Close the other running Sunshine instance before hosting with Photon."
-                } else {
-                    "Stop the other running Sunshine instance (e.g. systemctl --user stop sunshine) before hosting with Photon."
-                };
-                return Err(AppError::Conflict(format!(
-                    "Port 47989 is already in use on this PC. {hint}"
-                )));
-            }
-            let _ = app.emit(EVENT_SUNSHINE_STATE, "warming");
-            self.spawn_sunshine_locked(app, permissions, streaming, virtual_sink.as_deref())
-                .await?;
-            if let Ok(mut wc) = self.warm_config.lock() {
-                *wc = Some(requested_cfg);
-            }
-            let _ = app.emit(EVENT_SUNSHINE_STATE, "warm");
-            let (_, creds) = sunshine::prepare_sunshine_files(
-                &runtime_dir,
-                permissions,
-                streaming,
-                virtual_sink.as_deref(),
-            )?;
-            creds
-        };
 
         // Cancel any previous pairing watcher before starting a fresh one.
         if let Ok(mut task) = self.pairing_task.lock() {
@@ -464,9 +319,6 @@ impl SidecarManager {
                     tracing::info!(pid, "Stopped Sunshine");
                 }
             }
-        }
-        if let Ok(mut wc) = self.warm_config.lock() {
-            *wc = None;
         }
         // Always restore any Windows app audio sessions / PipeWire graph Photon modified for this Host session.
         audio::restore_capture_exclusions();

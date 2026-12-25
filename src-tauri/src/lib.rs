@@ -65,21 +65,7 @@ pub fn run() {
             let active_arc = Arc::clone(&state.active_session);
             let tunnel_arc = Arc::clone(&state.client_tunnel);
             let sidecars_arc = Arc::clone(&state.sidecars);
-            let sidecars_prewarm = Arc::clone(&state.sidecars);
             app.manage(state);
-
-            // Pre-warm Sunshine in the background if Photon launches directly into Host mode.
-            if startup_settings.default_mode == crate::models::AppMode::Host {
-                let prewarm_handle = app.handle().clone();
-                let streaming = startup_settings.streaming.clone();
-                let excluded = startup_settings.excluded_audio_apps.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                    sidecars_prewarm
-                        .prewarm_sunshine_host(&prewarm_handle, &streaming, &excluded)
-                        .await;
-                });
-            }
 
             // Spawn the iroh Endpoint & Router asynchronously so the window opens immediately.
             let handle = app.handle().clone();

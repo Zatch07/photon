@@ -74,14 +74,9 @@ pub async fn get_network_status(state: State<'_, AppState>) -> AppResult<Network
 }
 
 /// Switches between Host and Client operating modes and persists the preference.
-/// Blocked while a streaming session is active; stops the opposite Photon-managed engine otherwise,
-/// and pre-warms Sunshine in the background when entering Host mode.
+/// Blocked while a streaming session is active; stops the opposite Photon-managed engine otherwise.
 #[tauri::command]
-pub async fn set_mode(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    mode: AppMode,
-) -> AppResult<AppMode> {
+pub async fn set_mode(state: State<'_, AppState>, mode: AppMode) -> AppResult<AppMode> {
     let current = *state.mode.read().await;
     if mode == current {
         return Ok(current);
@@ -94,26 +89,8 @@ pub async fn set_mode(
     state.storage.set_default_mode(mode)?;
     *state.mode.write().await = mode;
     match mode {
-        AppMode::Client => {
-            state.sidecars.stop_sunshine();
-            let _ = app.emit(crate::sidecar::EVENT_SUNSHINE_STATE, "idle");
-        }
-        AppMode::Host => {
-            state.sidecars.stop_moonlight();
-            if let Ok(settings) = state.storage.get_settings() {
-                let sidecars = Arc::clone(&state.sidecars);
-                let app_clone = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    sidecars
-                        .prewarm_sunshine_host(
-                            &app_clone,
-                            &settings.streaming,
-                            &settings.excluded_audio_apps,
-                        )
-                        .await;
-                });
-            }
-        }
+        AppMode::Client => state.sidecars.stop_sunshine(),
+        AppMode::Host => state.sidecars.stop_moonlight(),
     }
     Ok(mode)
 }

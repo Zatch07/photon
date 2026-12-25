@@ -173,20 +173,7 @@ export function renderDashboard(root, { navigate, rerender }) {
               <span class="micro-dot ${store.networkReady ? "ok" : ""}" aria-hidden="true"></span>
               ${store.networkReady ? "QUIC Ready" : "QUIC Starting"}
             </span>
-            ${
-              isHost
-                ? `<span class="micro-badge">
-                     <span class="micro-dot ${store.sunshineState === "warm" ? "ok" : ""}" aria-hidden="true"></span>
-                     ${
-                       store.sunshineState === "warm"
-                         ? "Sunshine Warm"
-                         : store.sunshineState === "warming"
-                           ? "Warming Sunshine…"
-                           : "Sunshine Standby"
-                     }
-                   </span>`
-                : `<span class="micro-badge">NAT: Direct</span>`
-            }
+            <span class="micro-badge">NAT: Direct</span>
             <span class="micro-badge">Whitelist Only</span>
           </div>
         </div>
