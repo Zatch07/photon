@@ -41,6 +41,7 @@ export const api = {
   sendSessionRequest: (endpointId) => invoke("send_session_request", { endpointId }),
   respondSessionRequest: (sessionId, accepted, permissions) =>
     invoke("respond_session_request", { sessionId, accepted, permissions }),
+  reportClientInput: (activity) => invoke("report_client_input", { activity }),
   stopSession: () => invoke("stop_session"),
 
   getDependencyStatus: () => invoke("get_dependency_status"),

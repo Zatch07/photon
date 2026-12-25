@@ -77,6 +77,17 @@ pub struct InputPermissions {
     pub keyboard: bool,
 }
 
+/// Boolean-only live input activity telemetry sent from Client to Host
+/// during an active session (never contains key codes, text, or coordinates).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputActivityPayload {
+    pub mouse: bool,
+    pub keyboard: bool,
+    pub gamepad: bool,
+    pub gamepad_connected: bool,
+}
+
 impl Default for InputPermissions {
     fn default() -> Self {
         Self {

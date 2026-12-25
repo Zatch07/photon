@@ -1,5 +1,5 @@
 import { api, listenEvent } from "./api.js";
-import { unmountInputCheck } from "./components/input-check.js";
+import { applyRemoteInput, unmountInputCheck } from "./components/input-check.js";
 import { openSessionModal } from "./components/session-modal.js";
 import { openSetupModal } from "./components/setup-modal.js";
 import { renderDashboard } from "./pages/dashboard.js";
@@ -215,9 +215,24 @@ async function subscribeBackendEvents() {
 
   await listenEvent("photon://session-state", (session) => {
     store.activeSession = session || null;
+    if (!session || !session.tunnelActive) {
+      store.remoteInput = { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false };
+    }
     updateTopbar();
     if (store.route === "dashboard") {
       renderCurrentPage(false);
+    }
+  });
+
+  await listenEvent("photon://remote-input", (payload) => {
+    store.remoteInput = {
+      mouse: Boolean(payload?.mouse),
+      keyboard: Boolean(payload?.keyboard),
+      gamepad: Boolean(payload?.gamepad),
+      gamepadConnected: Boolean(payload?.gamepadConnected),
+    };
+    if (store.route === "dashboard" && store.mode === "host" && store.activeSession) {
+      applyRemoteInput(store.remoteInput);
     }
   });
 

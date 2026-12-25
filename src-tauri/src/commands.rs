@@ -9,9 +9,9 @@ use crate::error::{AppError, AppResult};
 use crate::logging::{LogStore, LogsSnapshot};
 use crate::models::{
     ActiveSessionInfo, AppMode, AppSettings, AudioAppStream, BootstrapPayload, DependencyStatus,
-    Friend, FriendRequestRecord, IdentityInfo, InputPermissions, NetworkStatusPayload,
-    PresenceStatus, SendFriendRequestResult, SessionRequestOutcome, UpdateCheckResult,
-    UpdateInstallResult,
+    Friend, FriendRequestRecord, IdentityInfo, InputActivityPayload, InputPermissions,
+    NetworkStatusPayload, PresenceStatus, SendFriendRequestResult, SessionRequestOutcome,
+    UpdateCheckResult, UpdateInstallResult,
 };
 use crate::net::control;
 use crate::net::presence::sweep_presence;
@@ -527,6 +527,19 @@ pub async fn respond_session_request(
         ));
     }
 
+    Ok(())
+}
+
+/// Forwards boolean-only Client input activity over the active QUIC tunnel to the Host.
+/// No-op when not in an active Client session.
+#[tauri::command]
+pub async fn report_client_input(
+    state: State<'_, AppState>,
+    activity: InputActivityPayload,
+) -> AppResult<()> {
+    if let Some(tunnel) = state.client_tunnel.read().await.as_ref() {
+        tunnel.send_input_activity(activity);
+    }
     Ok(())
 }
 

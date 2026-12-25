@@ -124,6 +124,7 @@ pub fn run() {
             commands::set_audio_app_excluded,
             commands::send_session_request,
             commands::respond_session_request,
+            commands::report_client_input,
             commands::stop_session,
             commands::get_dependency_status,
             commands::install_dependencies,

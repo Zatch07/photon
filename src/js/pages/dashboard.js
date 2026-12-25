@@ -194,12 +194,16 @@ export function renderDashboard(root, { navigate, rerender }) {
     </section>
 
     ${conflictBanner}
-    ${inputCheckMarkup()}
+    ${inputCheckMarkup({ mode: store.mode, session })}
     ${activeSessionBanner}
     ${friendsMarkup}
   `;
 
-  mountInputCheck(root);
+  mountInputCheck(root, {
+    mode: store.mode,
+    session,
+    remoteInput: store.remoteInput,
+  });
 
   root.querySelector("#go-friends-btn")?.addEventListener("click", () => {
     navigate("friends");
@@ -233,6 +237,7 @@ export function renderDashboard(root, { navigate, rerender }) {
     try {
       await api.stopSession();
       store.activeSession = null;
+      store.remoteInput = { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false };
       showToast("Session disconnected.");
       rerender();
     } catch (err) {

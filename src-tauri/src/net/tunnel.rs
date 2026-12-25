@@ -8,7 +8,12 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use std::time::Duration;
+#[cfg(target_os = "windows")]
+use std::time::Instant;
 
 use bytes::Bytes;
 use iroh::{
@@ -22,11 +27,22 @@ use tokio::sync::RwLock;
 use tokio::task::AbortHandle;
 
 use crate::error::{AppError, AppResult};
+use crate::models::InputActivityPayload;
 use crate::net::TUNNEL_ALPN;
 use crate::state::ActiveSession;
 use crate::storage::Storage;
 
 pub const EVENT_SESSION_STATE: &str = "photon://session-state";
+pub const EVENT_REMOTE_INPUT: &str = "photon://remote-input";
+
+/// Reserved QUIC datagram port tag used for boolean-only Client -> Host input activity.
+/// Disjoint from all Sunshine UDP ports; never forwarded to localhost sockets.
+pub const INPUT_ACTIVITY_PORT: u16 = 0xFFFF;
+
+const INPUT_FLAG_MOUSE: u8 = 1 << 0;
+const INPUT_FLAG_KEYBOARD: u8 = 1 << 1;
+const INPUT_FLAG_GAMEPAD: u8 = 1 << 2;
+const INPUT_FLAG_GAMEPAD_CONNECTED: u8 = 1 << 3;
 
 /// Sunshine TCP ports forwarded over bidirectional QUIC streams.
 pub const SUNSHINE_TCP_PORTS: &[u16] = &[
@@ -66,11 +82,41 @@ pub fn decode_udp_datagram(frame: &[u8]) -> Option<(u16, &[u8])> {
     Some((port, &frame[DATAGRAM_HEADER_LEN..]))
 }
 
+/// Encodes boolean-only input activity into a 3-byte QUIC datagram (`[0xFF, 0xFF, bits]`).
+pub fn encode_input_activity(activity: InputActivityPayload) -> Bytes {
+    let mut bits = 0u8;
+    if activity.mouse {
+        bits |= INPUT_FLAG_MOUSE;
+    }
+    if activity.keyboard {
+        bits |= INPUT_FLAG_KEYBOARD;
+    }
+    if activity.gamepad {
+        bits |= INPUT_FLAG_GAMEPAD;
+    }
+    if activity.gamepad_connected {
+        bits |= INPUT_FLAG_GAMEPAD_CONNECTED;
+    }
+    encode_udp_datagram(INPUT_ACTIVITY_PORT, &[bits])
+}
+
+/// Decodes the 1-byte bitmask payload from an `INPUT_ACTIVITY_PORT` datagram.
+pub fn decode_input_activity(payload: &[u8]) -> Option<InputActivityPayload> {
+    let &bits = payload.first()?;
+    Some(InputActivityPayload {
+        mouse: (bits & INPUT_FLAG_MOUSE) != 0,
+        keyboard: (bits & INPUT_FLAG_KEYBOARD) != 0,
+        gamepad: (bits & INPUT_FLAG_GAMEPAD) != 0,
+        gamepad_connected: (bits & INPUT_FLAG_GAMEPAD_CONNECTED) != 0,
+    })
+}
+
 /// Handle to the active Client-side `127.0.0.1` -> Host QUIC tunnel.
 /// Dropping or calling `stop()` aborts all local listeners and closes the QUIC connection.
 pub struct TunnelHandle {
     connection: Connection,
     tasks: Vec<AbortHandle>,
+    input_stop: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for TunnelHandle {
@@ -82,11 +128,26 @@ impl std::fmt::Debug for TunnelHandle {
 }
 
 impl TunnelHandle {
+    /// Sends a single boolean-only input activity update over the active QUIC tunnel.
+    pub fn send_input_activity(&self, activity: InputActivityPayload) {
+        let frame = encode_input_activity(activity);
+        if let Err(err) = self.connection.send_datagram(frame) {
+            tracing::trace!(%err, "Input activity datagram skipped");
+        }
+    }
+
     pub fn stop(self) {
-        for task in self.tasks {
+        self.input_stop.store(true, Ordering::Relaxed);
+        for task in &self.tasks {
             task.abort();
         }
         self.connection.close(0u32.into(), b"session-ended");
+    }
+}
+
+impl Drop for TunnelHandle {
+    fn drop(&mut self) {
+        self.input_stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -205,11 +266,18 @@ impl ProtocolHandler for TunnelHandler {
         // Task: forward incoming QUIC datagrams from Client -> Sunshine 127.0.0.1:<port>.
         let conn_dgram = connection.clone();
         let udp_map_rx = Arc::clone(&udp_map);
+        let app_input = self.app.clone();
         let dgram_join = tokio::spawn(async move {
             loop {
                 match conn_dgram.read_datagram().await {
                     Ok(frame) => {
                         if let Some((port, payload)) = decode_udp_datagram(&frame) {
+                            if port == INPUT_ACTIVITY_PORT {
+                                if let Some(activity) = decode_input_activity(payload) {
+                                    let _ = app_input.emit(EVENT_REMOTE_INPUT, activity);
+                                }
+                                continue;
+                            }
                             if !SUNSHINE_UDP_PORTS.contains(&port) {
                                 continue;
                             }
@@ -266,6 +334,9 @@ impl ProtocolHandler for TunnelHandler {
         for task in tasks {
             task.abort();
         }
+
+        // Clear any glowing remote input tiles on the Host when the tunnel closes.
+        let _ = self.app.emit(EVENT_REMOTE_INPUT, InputActivityPayload::default());
 
         // Update session tunnel_active flag if this peer is still the active session.
         let mut guard = self.active_session.write().await;
@@ -555,9 +626,170 @@ pub async fn start_client_tunnel(
     });
     tasks.push(rx_join.abort_handle());
 
+    let input_stop = spawn_input_activity_reporter(connection.clone());
+
     tracing::info!(host = %host_endpoint_id, "Client 127.0.0.1 QUIC tunnel ready");
 
-    Ok(TunnelHandle { connection, tasks })
+    Ok(TunnelHandle {
+        connection,
+        tasks,
+        input_stop,
+    })
+}
+
+/// Spawns a lightweight background reporter that sends boolean-only input activity
+/// from the Client to the Host over the existing QUIC tunnel (works even when
+/// Moonlight has OS focus on Windows).
+fn spawn_input_activity_reporter(connection: Connection) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+
+    #[cfg(target_os = "windows")]
+    {
+        tokio::task::spawn_blocking(move || {
+            run_windows_input_poller(connection, stop_flag);
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        tokio::spawn(async move {
+            let mut last_connected: Option<bool> = None;
+            while !stop_flag.load(Ordering::Relaxed) {
+                let connected = has_linux_gamepad_device();
+                if last_connected != Some(connected) {
+                    last_connected = Some(connected);
+                    let frame = encode_input_activity(InputActivityPayload {
+                        mouse: false,
+                        keyboard: false,
+                        gamepad: false,
+                        gamepad_connected: connected,
+                    });
+                    if connection.send_datagram(frame).is_err() {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (connection, stop_flag);
+    }
+
+    stop
+}
+
+#[cfg(target_os = "linux")]
+fn has_linux_gamepad_device() -> bool {
+    std::fs::read_dir("/dev/input")
+        .ok()
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .map(|name| name.starts_with("js"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn run_windows_input_poller(connection: Connection, stop: Arc<AtomicBool>) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::Input::XboxController::{XInputGetState, XINPUT_STATE};
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    const POLL_INTERVAL: Duration = Duration::from_millis(80);
+    const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(400);
+    const STICK_DEADZONE: u16 = 7_849;
+    const TRIGGER_THRESHOLD: u8 = 30;
+    const MOUSE_VKS: &[i32] = &[0x01, 0x02, 0x04, 0x05, 0x06];
+
+    let mut last_cursor = POINT::default();
+    let mut has_cursor = false;
+    let mut last_pad_packets = [0u32; 4];
+    let mut pad_seen = [false; 4];
+    let mut last_sent = InputActivityPayload::default();
+    let mut last_sent_at = Instant::now();
+
+    while !stop.load(Ordering::Relaxed) {
+        let mut cursor_moved = false;
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            if has_cursor {
+                cursor_moved = pt.x != last_cursor.x || pt.y != last_cursor.y;
+            }
+            last_cursor = pt;
+            has_cursor = true;
+        }
+
+        let mouse_btn = MOUSE_VKS
+            .iter()
+            .any(|&vk| unsafe { GetAsyncKeyState(vk) } < 0);
+
+        // Boolean check only: break on the first held key and never store/send which key.
+        let mut keyboard_active = false;
+        for vk in 0x08..=0xDF {
+            if unsafe { GetAsyncKeyState(vk) } < 0 {
+                keyboard_active = true;
+                break;
+            }
+        }
+
+        let mut gamepad_connected = false;
+        let mut gamepad_active = false;
+        for slot in 0u32..4 {
+            let mut state = XINPUT_STATE::default();
+            let code = unsafe { XInputGetState(slot, &mut state) };
+            if code == 0 {
+                gamepad_connected = true;
+                let gp = &state.Gamepad;
+                let input_now = gp.wButtons.0 != 0
+                    || gp.bLeftTrigger > TRIGGER_THRESHOLD
+                    || gp.bRightTrigger > TRIGGER_THRESHOLD
+                    || gp.sThumbLX.unsigned_abs() > STICK_DEADZONE
+                    || gp.sThumbLY.unsigned_abs() > STICK_DEADZONE
+                    || gp.sThumbRX.unsigned_abs() > STICK_DEADZONE
+                    || gp.sThumbRY.unsigned_abs() > STICK_DEADZONE;
+                let pkt_changed = pad_seen[slot as usize]
+                    && state.dwPacketNumber != last_pad_packets[slot as usize];
+                last_pad_packets[slot as usize] = state.dwPacketNumber;
+                pad_seen[slot as usize] = true;
+                if input_now || pkt_changed {
+                    gamepad_active = true;
+                }
+            } else {
+                pad_seen[slot as usize] = false;
+            }
+        }
+
+        let current = InputActivityPayload {
+            mouse: cursor_moved || mouse_btn,
+            keyboard: keyboard_active,
+            gamepad: gamepad_active,
+            gamepad_connected,
+        };
+        let any_active = current.mouse || current.keyboard || current.gamepad;
+        let changed = current != last_sent;
+        let heartbeat_due = any_active && last_sent_at.elapsed() >= HEARTBEAT_INTERVAL;
+
+        if changed || heartbeat_due {
+            let frame = encode_input_activity(current);
+            if connection.send_datagram(frame).is_err() {
+                break;
+            }
+            last_sent = current;
+            last_sent_at = Instant::now();
+        }
+
+        std::thread::sleep(POLL_INTERVAL);
+    }
 }
 
 /// Pumps bytes bidirectionally between a local TCP stream and a QUIC bi-stream.
@@ -580,4 +812,40 @@ async fn bridge_tcp_and_quic(
     };
 
     let _ = tokio::join!(to_quic, to_tcp);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_input_activity_datagram() {
+        assert!(!SUNSHINE_UDP_PORTS.contains(&INPUT_ACTIVITY_PORT));
+
+        let cases = [
+            InputActivityPayload::default(),
+            InputActivityPayload {
+                mouse: true,
+                keyboard: false,
+                gamepad: true,
+                gamepad_connected: true,
+            },
+            InputActivityPayload {
+                mouse: true,
+                keyboard: true,
+                gamepad: true,
+                gamepad_connected: true,
+            },
+        ];
+
+        for expected in cases {
+            let frame = encode_input_activity(expected);
+            assert_eq!(frame.len(), 3);
+            let (port, payload) = decode_udp_datagram(&frame).expect("valid datagram header");
+            assert_eq!(port, INPUT_ACTIVITY_PORT);
+            assert_eq!(decode_input_activity(payload), Some(expected));
+        }
+
+        assert_eq!(decode_input_activity(&[]), None);
+    }
 }

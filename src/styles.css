@@ -1366,7 +1366,38 @@ select,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   margin-bottom: 10px;
+}
+
+.input-source-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.input-check-card.is-remote {
+  border-color: var(--mode-border);
+}
+
+.input-tile.is-perm-off:not(.is-blocked) {
+  opacity: 0.6;
+}
+
+.input-tile.is-blocked {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: var(--bg-interactive-hover);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35), 0 0 16px rgba(245, 158, 11, 0.16);
+}
+
+.input-tile.is-blocked .input-tile-icon {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.2);
+}
+
+.input-tile.is-blocked .input-tile-state {
+  color: #f59e0b;
 }
 
 .input-check-title {

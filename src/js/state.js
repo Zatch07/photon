@@ -19,6 +19,7 @@ export const store = {
   friendRequests: [],
   audioApps: [],
   activeSession: null,
+  remoteInput: { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false },
   portConflict: null,
   updateInfo: null,
   logs: [],

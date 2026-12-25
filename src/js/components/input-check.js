@@ -1,5 +1,11 @@
 // Live in-app Mouse, Keyboard, and Controller tester.
-// Zero extra dependencies — uses Pointer Events, Keyboard Events, and the HTML5 Gamepad API.
+// - When idle or in Client mode: detects local input via Pointer, Keyboard, and Gamepad APIs
+//   (and forwards boolean-only activity to the Host while streaming).
+// - When hosting an active session: switches automatically to show the connected Client's live
+//   input activity received over the encrypted QUIC tunnel.
+
+import { api } from "../api.js";
+import { escapeHtml } from "../state.js";
 
 const MOUSE_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="6"/><line x1="12" y1="7" x2="12" y2="11"/></svg>`;
 
@@ -8,45 +14,70 @@ const KEYBOARD_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor
 const GAMEPAD_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="11" x2="10" y2="11"/><line x1="8" y1="9" x2="8" y2="13"/><line x1="15" y1="12" x2="15.01" y2="12"/><line x1="18" y1="10" x2="18.01" y2="10"/><rect x="2" y="6" width="20" height="12" rx="6"/></svg>`;
 
 const GLOW_HOLD_MS = 450;
+const REMOTE_GLOW_HOLD_MS = 600;
+const REPORT_KEEPALIVE_MS = 350;
 const AXIS_DEADZONE = 0.2;
 const BUTTON_THRESHOLD = 0.2;
 
 let cleanupActive = null;
+let remoteHandler = null;
 
 /**
  * Returns the HTML markup for the compact Input Check strip rendered on the Dashboard.
  */
-export function inputCheckMarkup() {
+export function inputCheckMarkup({ mode = "client", session = null } = {}) {
+  const showingRemote = mode === "host" && Boolean(session);
+  const peer = showingRemote ? escapeHtml(session.peerUsername || "Client") : "";
+  const badgeText = showingRemote
+    ? session.tunnelActive
+      ? `Client: ${peer}`
+      : `Waiting: ${peer}`
+    : session && mode === "client" && session.tunnelActive
+      ? "Local → Host"
+      : "Local";
+  const badgeClass = showingRemote && session.tunnelActive ? "badge badge-accent" : "badge";
+  const subtitle = showingRemote
+    ? session.tunnelActive
+      ? `Live input activity from ${peer} over QUIC (booleans only — no keys logged).`
+      : `Waiting for ${peer}'s QUIC tunnel before showing live client input.`
+    : "Move your mouse, press a key, or use a controller — icons glow on live input.";
+
+  const mouseIdle = showingRemote && session.permissions?.mouse === false ? "Blocked" : "Idle";
+  const keyIdle = showingRemote && session.permissions?.keyboard === false ? "Blocked" : "Idle";
+  const padIdle =
+    showingRemote && session.permissions?.gamepad === false ? "Blocked" : "None detected";
+
   return `
-    <section class="card input-check-card" id="input-check-card">
+    <section class="card input-check-card ${showingRemote ? "is-remote" : ""}" id="input-check-card">
       <div class="input-check-header">
         <div>
           <h3 class="input-check-title">Input Check</h3>
-          <p class="input-check-sub">Move your mouse, press a key, or use a controller — icons glow on live input.</p>
+          <p class="input-check-sub">${subtitle}</p>
         </div>
+        <span class="${badgeClass} input-source-badge" id="input-source-badge">${badgeText}</span>
       </div>
       <div class="input-check-grid">
-        <div class="input-tile" id="input-tile-mouse">
+        <div class="input-tile ${mouseIdle === "Blocked" ? "is-perm-off" : ""}" id="input-tile-mouse">
           <div class="input-tile-icon">${MOUSE_ICON}</div>
           <div class="input-tile-meta">
             <span class="input-tile-name">Mouse</span>
-            <span class="input-tile-state mono" id="input-state-mouse">Idle</span>
+            <span class="input-tile-state mono" id="input-state-mouse">${mouseIdle}</span>
           </div>
         </div>
 
-        <div class="input-tile" id="input-tile-keyboard">
+        <div class="input-tile ${keyIdle === "Blocked" ? "is-perm-off" : ""}" id="input-tile-keyboard">
           <div class="input-tile-icon">${KEYBOARD_ICON}</div>
           <div class="input-tile-meta">
             <span class="input-tile-name">Keyboard</span>
-            <span class="input-tile-state mono" id="input-state-keyboard">Idle</span>
+            <span class="input-tile-state mono" id="input-state-keyboard">${keyIdle}</span>
           </div>
         </div>
 
-        <div class="input-tile" id="input-tile-gamepad">
+        <div class="input-tile ${padIdle === "Blocked" ? "is-perm-off" : ""}" id="input-tile-gamepad">
           <div class="input-tile-icon">${GAMEPAD_ICON}</div>
           <div class="input-tile-meta">
             <span class="input-tile-name">Controller</span>
-            <span class="input-tile-state mono" id="input-state-gamepad">None detected</span>
+            <span class="input-tile-state mono" id="input-state-gamepad">${padIdle}</span>
           </div>
         </div>
       </div>
@@ -55,9 +86,20 @@ export function inputCheckMarkup() {
 }
 
 /**
- * Detaches any previous Input Check listeners and animation loop.
+ * Updates the mounted Host Input Check tiles directly when a `photon://remote-input`
+ * event arrives (avoids re-rendering the entire Dashboard).
+ */
+export function applyRemoteInput(payload) {
+  if (typeof remoteHandler === "function") {
+    remoteHandler(payload || { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false });
+  }
+}
+
+/**
+ * Detaches any previous Input Check listeners, timers, and animation loop.
  */
 export function unmountInputCheck() {
+  remoteHandler = null;
   if (typeof cleanupActive === "function") {
     cleanupActive();
     cleanupActive = null;
@@ -65,9 +107,10 @@ export function unmountInputCheck() {
 }
 
 /**
- * Attaches Mouse, Keyboard, and HTML5 Gamepad listeners to the rendered Dashboard strip.
+ * Attaches either Remote Client telemetry (when hosting an active session) or
+ * local Mouse, Keyboard, and HTML5 Gamepad listeners to the Dashboard strip.
  */
-export function mountInputCheck(root) {
+export function mountInputCheck(root, { mode = "client", session = null, remoteInput = null } = {}) {
   unmountInputCheck();
 
   const mouseTile = root.querySelector("#input-tile-mouse");
@@ -79,17 +122,134 @@ export function mountInputCheck(root) {
 
   if (!mouseTile || !keyTile || !padTile) return;
 
+  if (mode === "host" && session) {
+    mountRemoteHostView({
+      mouseTile,
+      mouseState,
+      keyTile,
+      keyState,
+      padTile,
+      padState,
+      permissions: session.permissions || { mouse: true, keyboard: true, gamepad: true },
+      initial: remoteInput,
+    });
+    return;
+  }
+
+  mountLocalView({
+    mouseTile,
+    mouseState,
+    keyTile,
+    keyState,
+    padTile,
+    padState,
+    forwardToHost: mode === "client" && Boolean(session?.tunnelActive),
+  });
+}
+
+function mountRemoteHostView({
+  mouseTile,
+  mouseState,
+  keyTile,
+  keyState,
+  padTile,
+  padState,
+  permissions,
+  initial,
+}) {
   const timers = { mouse: 0, key: 0, pad: 0 };
+  let lastGamepadConnected = Boolean(initial?.gamepadConnected);
+
+  const setRemoteTile = (tile, labelEl, active, allowed, bucket, idleLabel) => {
+    if (timers[bucket]) {
+      window.clearTimeout(timers[bucket]);
+      timers[bucket] = 0;
+    }
+
+    tile.classList.toggle("is-perm-off", !allowed);
+    if (active) {
+      tile.classList.toggle("is-active", allowed);
+      tile.classList.toggle("is-blocked", !allowed);
+      if (labelEl) labelEl.textContent = allowed ? "Active" : "Blocked";
+      timers[bucket] = window.setTimeout(() => {
+        tile.classList.remove("is-active", "is-blocked");
+        if (labelEl) labelEl.textContent = allowed ? idleLabel() : "Blocked";
+      }, REMOTE_GLOW_HOLD_MS);
+    } else {
+      tile.classList.remove("is-active", "is-blocked");
+      if (labelEl) labelEl.textContent = allowed ? idleLabel() : "Blocked";
+    }
+  };
+
+  const apply = (payload) => {
+    const data = payload || {};
+    lastGamepadConnected = Boolean(data.gamepadConnected);
+    padTile.classList.toggle("is-connected", lastGamepadConnected);
+
+    setRemoteTile(mouseTile, mouseState, Boolean(data.mouse), permissions.mouse !== false, "mouse", () => "Idle");
+    setRemoteTile(keyTile, keyState, Boolean(data.keyboard), permissions.keyboard !== false, "key", () => "Idle");
+    setRemoteTile(
+      padTile,
+      padState,
+      Boolean(data.gamepad),
+      permissions.gamepad !== false,
+      "pad",
+      () => (lastGamepadConnected ? "Connected" : "None detected")
+    );
+  };
+
+  remoteHandler = apply;
+  if (initial) {
+    apply(initial);
+  }
+
+  cleanupActive = () => {
+    window.clearTimeout(timers.mouse);
+    window.clearTimeout(timers.key);
+    window.clearTimeout(timers.pad);
+  };
+}
+
+function mountLocalView({
+  mouseTile,
+  mouseState,
+  keyTile,
+  keyState,
+  padTile,
+  padState,
+  forwardToHost,
+}) {
+  const timers = { mouse: 0, key: 0, pad: 0 };
+  const activeFlags = { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false };
+  let lastReportedKey = "";
+  let lastReportedAt = 0;
+
+  const maybeReport = (force = false) => {
+    if (!forwardToHost) return;
+    const key = `${+activeFlags.mouse}${+activeFlags.keyboard}${+activeFlags.gamepad}${+activeFlags.gamepadConnected}`;
+    const now = performance.now();
+    const anyActive = activeFlags.mouse || activeFlags.keyboard || activeFlags.gamepad;
+    const dueKeepalive = anyActive && now - lastReportedAt >= REPORT_KEEPALIVE_MS;
+    if (!force && key === lastReportedKey && !dueKeepalive) return;
+    lastReportedKey = key;
+    lastReportedAt = now;
+    api.reportClientInput({ ...activeFlags }).catch(() => {});
+  };
 
   const flash = (tile, labelEl, text, bucket) => {
+    const flagKey = bucket === "key" ? "keyboard" : bucket === "pad" ? "gamepad" : "mouse";
+    activeFlags[flagKey] = true;
     tile.classList.add("is-active");
     if (labelEl) labelEl.textContent = text;
+    maybeReport(false);
+
     if (timers[bucket]) window.clearTimeout(timers[bucket]);
     timers[bucket] = window.setTimeout(() => {
+      activeFlags[flagKey] = false;
       tile.classList.remove("is-active");
       if (bucket === "pad") {
-        const pads = safeGamepads();
-        const connected = pads.filter(Boolean);
+        const connected = safeGamepads().filter(Boolean);
+        activeFlags.gamepadConnected = connected.length > 0;
         if (labelEl) {
           labelEl.textContent =
             connected.length > 0 ? shortPadName(connected[0].id, connected.length) : "None detected";
@@ -97,6 +257,7 @@ export function mountInputCheck(root) {
       } else if (labelEl) {
         labelEl.textContent = "Idle";
       }
+      maybeReport(true);
     }, GLOW_HOLD_MS);
   };
 
@@ -125,16 +286,19 @@ export function mountInputCheck(root) {
 
   const refreshPadIdleState = () => {
     const connected = safeGamepads().filter(Boolean);
+    activeFlags.gamepadConnected = connected.length > 0;
     padTile.classList.toggle("is-connected", connected.length > 0);
     if (!padTile.classList.contains("is-active") && padState) {
       padState.textContent =
         connected.length > 0 ? shortPadName(connected[0].id, connected.length) : "None detected";
     }
+    maybeReport(false);
   };
 
   let rafId = 0;
   const pollGamepads = () => {
     const connected = safeGamepads().filter(Boolean);
+    activeFlags.gamepadConnected = connected.length > 0;
     padTile.classList.toggle("is-connected", connected.length > 0);
 
     let activeText = null;
