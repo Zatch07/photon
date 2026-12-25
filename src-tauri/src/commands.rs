@@ -309,14 +309,19 @@ pub fn list_audio_apps(state: State<'_, AppState>) -> AppResult<Vec<AudioAppStre
     Ok(audio::list_running_streams(&excluded))
 }
 
-/// Toggles exclusion/muting of a specific PipeWire audio app from Sunshine capture.
+/// Toggles muting/exclusion of a specific audio app during Host sessions.
+/// If actively hosting, applies or restores the mute immediately.
 #[tauri::command]
-pub fn set_audio_app_excluded(
+pub async fn set_audio_app_excluded(
     state: State<'_, AppState>,
     app_name: String,
     excluded: bool,
 ) -> AppResult<Vec<String>> {
-    state.storage.set_audio_app_excluded(&app_name, excluded)
+    let list = state.storage.set_audio_app_excluded(&app_name, excluded)?;
+    if state.sidecars.is_sunshine_running() {
+        audio::sync_app_exclusion_live(&app_name, excluded);
+    }
+    Ok(list)
 }
 
 /// Sends a `SessionRequest` to a saved friend. On `Accepted`, immediately starts the

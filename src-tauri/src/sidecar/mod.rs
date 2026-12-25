@@ -302,6 +302,8 @@ impl SidecarManager {
                 }
             }
         }
+        // Always restore any Windows app audio sessions Photon muted for this Host session.
+        audio::restore_capture_exclusions();
     }
 
     pub fn stop_moonlight(&self) {

@@ -22,11 +22,12 @@ export function renderSettings(root, { rerender, updateTopbar }) {
   const currentRes = `${s.streaming.resolution.width}x${s.streaming.resolution.height}`;
   const excludedSet = new Set(s.excludedAudioApps || []);
 
+  const isWindows = /Win/i.test(navigator.platform || navigator.userAgent || "");
   const combinedApps = new Map();
   for (const app of store.audioApps || []) {
     combinedApps.set(app.name, {
       name: app.name,
-      meta: app.binary || "PipeWire stream",
+      meta: app.binary || (isWindows ? "Active Windows audio session" : "PipeWire stream"),
       excluded: excludedSet.has(app.name),
     });
   }
@@ -160,14 +161,18 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     <section class="card">
       <div class="session-banner-top" style="margin-bottom: 8px;">
         <div>
-          <h2 class="card-title">App Audio Muting (Linux PipeWire)</h2>
+          <h2 class="card-title">${isWindows ? "App Audio Muting" : "App Audio Muting (Linux PipeWire)"}</h2>
           <p class="card-desc" style="margin-bottom: 0;">
-            Exclude voice apps (e.g. Discord) from Sunshine's <code>photon_capture</code> virtual sink so friends don't hear echo.
+            ${
+              isWindows
+                ? "Select running apps to mute during Host sessions (automatically unmuted when the session ends). Note: Windows session muting silences the app locally too — no drivers or Admin needed."
+                : "Exclude voice apps (e.g. Discord) from Sunshine's <code>photon_capture</code> virtual sink so friends don't hear echo."
+            }
           </p>
         </div>
         <button id="refresh-audio-btn" class="btn btn-secondary btn-sm" type="button">
           ${REFRESH_ICON}
-          <span>Refresh Streams</span>
+          <span>Refresh Apps</span>
         </button>
       </div>
 
@@ -177,14 +182,18 @@ export function renderSettings(root, { rerender, updateTopbar }) {
           class="input"
           type="text"
           style="flex: 1;"
-          placeholder="Pre-add app name to exclude (e.g. Discord)"
+          placeholder="Pre-add app name to mute (e.g. Discord, Chrome)"
         />
-        <button id="add-audio-app-btn" class="btn btn-secondary" type="button">Add Exclusion</button>
+        <button id="add-audio-app-btn" class="btn btn-secondary" type="button">Add App</button>
       </div>
 
       ${
         appRows.length === 0
-          ? `<div class="list-item-sub">No active PipeWire streams detected or exclusions configured.</div>`
+          ? `<div class="list-item-sub">${
+              isWindows
+                ? "No active audio apps detected yet. Play audio in an app (e.g. Discord, Chrome) and click Refresh Apps."
+                : "No active PipeWire streams detected or exclusions configured."
+            }</div>`
           : `<div class="list">
                ${appRows
                  .map(

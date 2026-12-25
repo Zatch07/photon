@@ -1,31 +1,47 @@
-//! Linux PipeWire per-application audio capture exclusion.
+//! Cross-platform per-application audio muting / capture exclusion.
 //!
-//! Queries active playback streams via `pw-dump` and isolates excluded apps
-//! (e.g. Discord) from Sunshine's virtual capture sink (`photon_capture`) so
-//! friends do not hear voice-chat echo.
+//! - **Windows:** Uses native Core Audio (WASAPI `IAudioSessionManager2` + `ISimpleAudioVolume`)
+//!   to list active audio playback apps and mute selected ones during Host sessions (auto-restored
+//!   when the session ends or Photon exits). Zero drivers or Admin privileges required.
+//! - **Linux:** Queries active playback streams via `pw-dump` and isolates excluded apps
+//!   (e.g. Discord) from Sunshine's virtual capture sink (`photon_capture`).
+
+#[cfg(target_os = "windows")]
+mod windows_audio;
 
 use crate::models::AudioAppStream;
 
 #[cfg(target_os = "linux")]
 pub const PHOTON_VIRTUAL_SINK: &str = "photon_capture";
 
-/// Returns currently running PipeWire output audio streams merged with persisted exclusions.
+/// Returns currently running audio playback apps merged with persisted exclusions.
 pub fn list_running_streams(excluded_apps: &[String]) -> Vec<AudioAppStream> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_audio::list_sessions(excluded_apps)
+    }
+
     #[cfg(target_os = "linux")]
     {
         list_pipewire_streams(excluded_apps)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = excluded_apps;
         Vec::new()
     }
 }
 
-/// Prepares the PipeWire virtual sink and routes excluded apps away from Sunshine's capture sink.
-/// Returns `Some(sink_name)` when Sunshine should capture from the isolated virtual sink.
+/// Applies per-app audio muting/exclusion when starting a Host session.
+/// Returns `Some(sink_name)` when Sunshine should capture from a virtual sink (Linux PipeWire).
 pub fn apply_capture_exclusions(excluded_apps: &[String]) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_audio::mute_matching_sessions(excluded_apps);
+        None
+    }
+
     #[cfg(target_os = "linux")]
     {
         if excluded_apps.is_empty() {
@@ -41,10 +57,34 @@ pub fn apply_capture_exclusions(excluded_apps: &[String]) -> Option<String> {
         Some(PHOTON_VIRTUAL_SINK.to_owned())
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = excluded_apps;
         None
+    }
+}
+
+/// Restores any app audio that Photon muted for the Host session (safe to call anytime).
+pub fn restore_capture_exclusions() {
+    #[cfg(target_os = "windows")]
+    {
+        windows_audio::restore_muted_sessions();
+    }
+}
+
+/// Updates mute state immediately when a user toggles an app mid-session while hosting.
+pub fn sync_app_exclusion_live(app_name: &str, excluded: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if excluded {
+            windows_audio::mute_matching_sessions(&[app_name.to_owned()]);
+        } else {
+            windows_audio::unmute_matching_app(app_name);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app_name, excluded);
     }
 }
 
@@ -117,7 +157,7 @@ pub fn parse_pw_dump(json_str: &str, excluded_apps: &[String]) -> Vec<AudioAppSt
     streams
 }
 
-fn is_excluded(name: &str, binary: Option<&str>, excluded_apps: &[String]) -> bool {
+pub(crate) fn is_excluded(name: &str, binary: Option<&str>, excluded_apps: &[String]) -> bool {
     let name_lower = name.to_lowercase();
     let bin_lower = binary.map(str::to_lowercase);
     excluded_apps.iter().any(|entry| {

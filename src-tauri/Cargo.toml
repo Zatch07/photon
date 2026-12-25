@@ -1,6 +1,6 @@
 [package]
 name = "photon"
-version = "0.1.13"
+version = "0.1.14"
 description = "Lightweight P2P game streaming desktop app combining iroh, Sunshine, and Moonlight"
 authors = ["Photon Contributors"]
 license = "MIT"
@@ -40,3 +40,12 @@ gethostname = "0.5"
 chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+# Already cached via Tauri; powers native WASAPI per-app audio session listing & muting.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+] }
