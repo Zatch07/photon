@@ -158,6 +158,8 @@ pub struct BootstrapPayload {
     pub friend_requests: Vec<FriendRequestRecord>,
     pub network_ready: bool,
     pub active_session: Option<ActiveSessionInfo>,
+    #[serde(default)]
+    pub active_sessions: Vec<ActiveSessionInfo>,
 }
 
 /// Incoming session request payload shown in the Host approval modal (Phase 3).
@@ -169,6 +171,8 @@ pub struct IncomingSessionPrompt {
     pub peer_username: String,
     pub requested_mode: AppMode,
     pub suggested_permissions: InputPermissions,
+    #[serde(default)]
+    pub permissions_locked: bool,
 }
 
 /// Result of creating/sending an outgoing friend request.

@@ -19,6 +19,7 @@ export const store = {
   friendRequests: [],
   audioApps: [],
   activeSession: null,
+  activeSessions: [],
   portConflict: null,
   sunshineState: "idle",
   updateInfo: null,

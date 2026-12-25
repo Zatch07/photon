@@ -23,7 +23,7 @@ use tokio::task::AbortHandle;
 
 use crate::error::{AppError, AppResult};
 use crate::net::TUNNEL_ALPN;
-use crate::state::ActiveSession;
+use crate::state::{sessions_snapshot, ActiveSession};
 use crate::storage::Storage;
 
 pub const EVENT_SESSION_STATE: &str = "photon://session-state";
@@ -96,7 +96,7 @@ impl TunnelHandle {
 pub struct TunnelHandler {
     app: AppHandle,
     storage: Arc<Storage>,
-    active_session: Arc<RwLock<Option<ActiveSession>>>,
+    active_sessions: Arc<RwLock<HashMap<String, ActiveSession>>>,
 }
 
 impl std::fmt::Debug for TunnelHandler {
@@ -109,12 +109,12 @@ impl TunnelHandler {
     pub fn new(
         app: AppHandle,
         storage: Arc<Storage>,
-        active_session: Arc<RwLock<Option<ActiveSession>>>,
+        active_sessions: Arc<RwLock<HashMap<String, ActiveSession>>>,
     ) -> Self {
         Self {
             app,
             storage,
-            active_session,
+            active_sessions,
         }
     }
 }
@@ -123,17 +123,20 @@ impl ProtocolHandler for TunnelHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote_id = connection.remote_id().to_string();
 
-        // Strict whitelist + active accepted session check.
+        // Strict whitelist + active accepted session check (supports multiple friends per Host).
         let is_friend = self.storage.is_friend(&remote_id).unwrap_or(false);
         let authorized = {
-            let mut guard = self.active_session.write().await;
-            match guard.as_mut() {
-                Some(session) if is_friend && session.peer_endpoint_id == remote_id => {
+            let mut guard = self.active_sessions.write().await;
+            if is_friend {
+                if let Some(session) = guard.get_mut(&remote_id) {
                     session.tunnel_active = true;
-                    let _ = self.app.emit(EVENT_SESSION_STATE, Some(session.to_info()));
+                    let _ = self.app.emit(EVENT_SESSION_STATE, sessions_snapshot(&guard));
                     true
+                } else {
+                    false
                 }
-                _ => false,
+            } else {
+                false
             }
         };
 
@@ -267,13 +270,11 @@ impl ProtocolHandler for TunnelHandler {
             task.abort();
         }
 
-        // Update session tunnel_active flag if this peer is still the active session.
-        let mut guard = self.active_session.write().await;
-        if let Some(session) = guard.as_mut() {
-            if session.peer_endpoint_id == remote_id {
-                session.tunnel_active = false;
-                let _ = self.app.emit(EVENT_SESSION_STATE, Some(session.to_info()));
-            }
+        // Update session tunnel_active flag for this peer only.
+        let mut guard = self.active_sessions.write().await;
+        if let Some(session) = guard.get_mut(&remote_id) {
+            session.tunnel_active = false;
+            let _ = self.app.emit(EVENT_SESSION_STATE, sessions_snapshot(&guard));
         }
 
         Ok(())

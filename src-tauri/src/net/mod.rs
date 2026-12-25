@@ -3,6 +3,7 @@ pub mod presence;
 pub mod protocol;
 pub mod tunnel;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use iroh::{endpoint::presets, protocol::Router, Endpoint, RelayMode, RelayUrl};
@@ -63,7 +64,7 @@ pub async fn start_network(
     presence: Arc<PresenceTracker>,
     mode: Arc<RwLock<AppMode>>,
     pending_sessions: Arc<PendingSessions>,
-    active_session: Arc<RwLock<Option<ActiveSession>>>,
+    active_sessions: Arc<RwLock<HashMap<String, ActiveSession>>>,
     client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
     sidecars: Arc<SidecarManager>,
     custom_relay_url: Option<String>,
@@ -100,11 +101,11 @@ pub async fn start_network(
         Arc::clone(&presence),
         Arc::clone(&mode),
         pending_sessions,
-        Arc::clone(&active_session),
+        Arc::clone(&active_sessions),
         client_tunnel,
         sidecars,
     );
-    let tunnel_handler = TunnelHandler::new(app.clone(), Arc::clone(&storage), active_session);
+    let tunnel_handler = TunnelHandler::new(app.clone(), Arc::clone(&storage), active_sessions);
 
     let router = Router::builder(endpoint.clone())
         .accept(CONTROL_ALPN, control_handler)

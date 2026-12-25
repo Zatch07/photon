@@ -14,11 +14,12 @@ const USERS_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
  */
 export function renderDashboard(root, { navigate, rerender }) {
   const isHost = store.mode === "host";
-  const session = store.activeSession;
+  const sessions = Array.isArray(store.activeSessions) ? store.activeSessions : [];
+  const connectedIds = new Set(sessions.map((s) => s.peerEndpointId));
   const onlineCount = store.friends.filter((f) => f.status === "online").length;
 
   const conflictBanner =
-    !session && store.portConflict
+    sessions.length === 0 && store.portConflict
       ? `
         <section class="card conflict-banner" role="alert">
           <div class="conflict-banner-body">
@@ -34,56 +35,75 @@ export function renderDashboard(root, { navigate, rerender }) {
       `
       : "";
 
-  const activeSessionBanner = session
-    ? `
-      <section class="card session-banner">
-        <div class="session-banner-top">
-          <div class="session-banner-title">
-            <span class="status-dot ${session.tunnelActive ? "online" : "offline"}" aria-hidden="true"></span>
-            Connected to <strong>${escapeHtml(session.peerUsername)}</strong>
-            <span class="badge ${session.tunnelActive ? "badge-online" : "badge-accent"}">
-              ${session.tunnelActive ? "QUIC Tunnel Live" : "Negotiating"}
-            </span>
-          </div>
-          <button id="disconnect-session-btn" class="btn btn-danger btn-sm" type="button">
-            Disconnect
-          </button>
-        </div>
+  const activeSessionBanner =
+    sessions.length > 0
+      ? `
+        ${
+          sessions.length > 1
+            ? `<div class="session-banner-top" style="margin-bottom: 10px;">
+                 <span class="card-desc" style="margin: 0;"><strong>${sessions.length} / 4</strong> friends connected simultaneously</span>
+                 <button id="disconnect-all-btn" class="btn btn-danger btn-sm" type="button">Disconnect All</button>
+               </div>`
+            : ""
+        }
+        ${sessions
+          .map(
+            (session) => `
+          <section class="card session-banner">
+            <div class="session-banner-top">
+              <div class="session-banner-title">
+                <span class="status-dot ${session.tunnelActive ? "online" : "offline"}" aria-hidden="true"></span>
+                Connected to <strong>${escapeHtml(session.peerUsername)}</strong>
+                <span class="badge ${session.tunnelActive ? "badge-online" : "badge-accent"}">
+                  ${session.tunnelActive ? "QUIC Tunnel Live" : "Negotiating"}
+                </span>
+              </div>
+              <button
+                class="btn btn-danger btn-sm disconnect-peer-btn"
+                type="button"
+                data-endpoint-id="${escapeHtml(session.peerEndpointId)}"
+              >
+                Disconnect
+              </button>
+            </div>
 
-        <div class="packet-flow" aria-hidden="true">
-          <span class="flow-node">This PC</span>
-          <div class="flow-line">
-            <span class="flow-bead"></span>
-            <span class="flow-bead"></span>
-          </div>
-          <span class="flow-node">iroh QUIC</span>
-          <div class="flow-line">
-            <span class="flow-bead"></span>
-            <span class="flow-bead"></span>
-          </div>
-          <span class="flow-node">${escapeHtml(session.peerUsername)}</span>
-        </div>
+            <div class="packet-flow" aria-hidden="true">
+              <span class="flow-node">This PC</span>
+              <div class="flow-line">
+                <span class="flow-bead"></span>
+                <span class="flow-bead"></span>
+              </div>
+              <span class="flow-node">iroh QUIC</span>
+              <div class="flow-line">
+                <span class="flow-bead"></span>
+                <span class="flow-bead"></span>
+              </div>
+              <span class="flow-node">${escapeHtml(session.peerUsername)}</span>
+            </div>
 
-        <div class="session-banner-top" style="flex-wrap: wrap; gap: 10px;">
-          <div class="card-desc mono" style="margin: 0; font-size: 11px;">
-            TCP ${escapeHtml((session.tcpPorts || []).join(", "))}
-            · UDP ${escapeHtml((session.udpPorts || []).join(", "))}
-          </div>
-          <div class="perm-pills">
-            <span class="badge ${session.permissions?.gamepad ? "badge-online" : ""}">
-              Gamepad ${session.permissions?.gamepad ? "ON" : "OFF"}
-            </span>
-            <span class="badge ${session.permissions?.mouse ? "badge-online" : ""}">
-              Mouse ${session.permissions?.mouse ? "ON" : "OFF"}
-            </span>
-            <span class="badge ${session.permissions?.keyboard ? "badge-online" : ""}">
-              Keyboard ${session.permissions?.keyboard ? "ON" : "OFF"}
-            </span>
-          </div>
-        </div>
-      </section>
-    `
-    : "";
+            <div class="session-banner-top" style="flex-wrap: wrap; gap: 10px;">
+              <div class="card-desc mono" style="margin: 0; font-size: 11px;">
+                TCP ${escapeHtml((session.tcpPorts || []).join(", "))}
+                · UDP ${escapeHtml((session.udpPorts || []).join(", "))}
+              </div>
+              <div class="perm-pills">
+                <span class="badge ${session.permissions?.gamepad ? "badge-online" : ""}">
+                  Gamepad ${session.permissions?.gamepad ? "ON" : "OFF"}
+                </span>
+                <span class="badge ${session.permissions?.mouse ? "badge-online" : ""}">
+                  Mouse ${session.permissions?.mouse ? "ON" : "OFF"}
+                </span>
+                <span class="badge ${session.permissions?.keyboard ? "badge-online" : ""}">
+                  Keyboard ${session.permissions?.keyboard ? "ON" : "OFF"}
+                </span>
+              </div>
+            </div>
+          </section>
+        `
+          )
+          .join("")}
+      `
+      : "";
 
   const friendsMarkup =
     store.friends.length === 0
@@ -110,16 +130,21 @@ export function renderDashboard(root, { navigate, rerender }) {
           ${store.friends
             .map((friend) => {
               const online = friend.status === "online";
-              const canRequest = !isHost && online && !session;
-              const label = session
-                ? "Session active"
+              const isConnected = connectedIds.has(friend.endpointId);
+              const canRequest = !isHost && online && sessions.length === 0;
+              const label = isConnected
+                ? "Connected"
                 : isHost
                   ? online
-                    ? "Waiting for request"
+                    ? sessions.length >= 4
+                      ? "Host full (4/4)"
+                      : "Waiting for request"
                     : "Offline"
-                  : online
-                    ? "Request Session"
-                    : "Offline";
+                  : sessions.length > 0
+                    ? "Session active"
+                    : online
+                      ? "Request Session"
+                      : "Offline";
               return `
                 <article class="friend-card" data-endpoint-id="${escapeHtml(friend.endpointId)}">
                   <div class="friend-card-top">
@@ -188,6 +213,11 @@ export function renderDashboard(root, { navigate, rerender }) {
                 : `<span class="micro-badge">NAT: Direct</span>`
             }
             <span class="micro-badge">Whitelist Only</span>
+            ${
+              isHost
+                ? `<span class="micro-badge">Co-op: ${sessions.length}/4</span>`
+                : ""
+            }
           </div>
         </div>
       </div>
@@ -237,17 +267,37 @@ export function renderDashboard(root, { navigate, rerender }) {
     }
   });
 
-  root.querySelector("#disconnect-session-btn")?.addEventListener("click", async (e) => {
+  root.querySelector("#disconnect-all-btn")?.addEventListener("click", async (e) => {
     e.currentTarget.disabled = true;
     try {
-      await api.stopSession();
+      await api.stopSession(null);
+      store.activeSessions = [];
       store.activeSession = null;
-      showToast("Session disconnected.");
+      showToast("All sessions disconnected.");
       rerender();
     } catch (err) {
       showToast(String(err), "error");
       e.currentTarget.disabled = false;
     }
+  });
+
+  root.querySelectorAll(".disconnect-peer-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const peerId = btn.getAttribute("data-endpoint-id");
+      btn.disabled = true;
+      try {
+        await api.stopSession(peerId);
+        store.activeSessions = (store.activeSessions || []).filter(
+          (s) => s.peerEndpointId !== peerId
+        );
+        store.activeSession = store.activeSessions[0] || null;
+        showToast("Friend disconnected.");
+        rerender();
+      } catch (err) {
+        showToast(String(err), "error");
+        btn.disabled = false;
+      }
+    });
   });
 
   root.querySelector("#refresh-presence-btn")?.addEventListener("click", async (e) => {
@@ -276,6 +326,7 @@ export function renderDashboard(root, { navigate, rerender }) {
       try {
         const outcome = await api.sendSessionRequest(endpointId);
         if (outcome.accepted && outcome.session) {
+          store.activeSessions = [outcome.session];
           store.activeSession = outcome.session;
           showToast("Session accepted. Local 127.0.0.1 QUIC tunnel active.", "success");
         } else {

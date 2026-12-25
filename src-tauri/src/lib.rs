@@ -62,7 +62,7 @@ pub fn run() {
             let presence_arc = Arc::clone(&state.presence);
             let mode_arc = Arc::clone(&state.mode);
             let pending_arc = Arc::clone(&state.pending_sessions);
-            let active_arc = Arc::clone(&state.active_session);
+            let active_arc = Arc::clone(&state.active_sessions);
             let tunnel_arc = Arc::clone(&state.client_tunnel);
             let sidecars_arc = Arc::clone(&state.sidecars);
             let sidecars_prewarm = Arc::clone(&state.sidecars);

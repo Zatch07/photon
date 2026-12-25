@@ -15,6 +15,7 @@ export function openSessionModal(prompt, onClose) {
     mouse: true,
     keyboard: true,
   };
+  const locked = Boolean(prompt.permissionsLocked);
 
   backdrop.innerHTML = `
     <div class="modal-card">
@@ -28,17 +29,23 @@ export function openSessionModal(prompt, onClose) {
         </div>
       </div>
 
+      ${
+        locked
+          ? `<p class="card-desc" style="margin: 0; color: #fbbf24;">Another friend is already connected — sharing current input permissions so no one is kicked.</p>`
+          : ""
+      }
+
       <div class="list">
         <label class="checkbox-row">
-          <input id="perm-gamepad" type="checkbox" ${perms.gamepad ? "checked" : ""} />
+          <input id="perm-gamepad" type="checkbox" ${perms.gamepad ? "checked" : ""} ${locked ? "disabled" : ""} />
           <span>Allow Gamepad input</span>
         </label>
         <label class="checkbox-row">
-          <input id="perm-mouse" type="checkbox" ${perms.mouse ? "checked" : ""} />
+          <input id="perm-mouse" type="checkbox" ${perms.mouse ? "checked" : ""} ${locked ? "disabled" : ""} />
           <span>Allow Mouse input</span>
         </label>
         <label class="checkbox-row">
-          <input id="perm-keyboard" type="checkbox" ${perms.keyboard ? "checked" : ""} />
+          <input id="perm-keyboard" type="checkbox" ${perms.keyboard ? "checked" : ""} ${locked ? "disabled" : ""} />
           <span>Allow Keyboard input</span>
         </label>
       </div>

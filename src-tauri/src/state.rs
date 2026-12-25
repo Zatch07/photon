@@ -11,16 +11,26 @@ use crate::net::NetworkHandle;
 use crate::sidecar::SidecarManager;
 use crate::storage::Storage;
 
+/// Maximum simultaneous friends connected to a Host (matches XInput's 4-controller limit).
+pub const MAX_HOST_SESSIONS: usize = 4;
+
 /// Shared application state managed by Tauri.
 pub struct AppState {
     pub storage: Arc<Storage>,
     pub mode: Arc<RwLock<AppMode>>,
     pub presence: Arc<PresenceTracker>,
     pub pending_sessions: Arc<PendingSessions>,
-    pub active_session: Arc<RwLock<Option<ActiveSession>>>,
+    pub active_sessions: Arc<RwLock<HashMap<String, ActiveSession>>>,
     pub network: RwLock<Option<NetworkHandle>>,
     pub sidecars: Arc<SidecarManager>,
     pub client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
+}
+
+/// Returns a stably sorted snapshot of all active sessions for UI emission.
+pub fn sessions_snapshot(map: &HashMap<String, ActiveSession>) -> Vec<ActiveSessionInfo> {
+    let mut list: Vec<ActiveSessionInfo> = map.values().map(ActiveSession::to_info).collect();
+    list.sort_by_key(|s| s.peer_username.to_lowercase());
+    list
 }
 
 struct PendingWaiter {
@@ -130,7 +140,7 @@ impl AppState {
             mode: Arc::new(RwLock::new(initial_mode)),
             presence: Arc::new(PresenceTracker::new()),
             pending_sessions: Arc::new(PendingSessions::new()),
-            active_session: Arc::new(RwLock::new(None)),
+            active_sessions: Arc::new(RwLock::new(HashMap::new())),
             network: RwLock::new(None),
             sidecars: Arc::new(SidecarManager::new()),
             client_tunnel: Arc::new(RwLock::new(None)),

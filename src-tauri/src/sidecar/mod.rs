@@ -2,6 +2,7 @@ pub mod deps;
 pub mod moonlight;
 pub mod sunshine;
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -87,7 +88,8 @@ impl RunningProcess {
 pub struct SidecarManager {
     sunshine_child: Mutex<Option<RunningProcess>>,
     moonlight_child: Mutex<Option<RunningProcess>>,
-    pairing_task: Mutex<Option<AbortHandle>>,
+    pairing_tasks: Mutex<HashMap<String, AbortHandle>>,
+    pairing_api_lock: Arc<tokio::sync::Mutex<()>>,
     warm_config: Mutex<Option<WarmConfig>>,
     sunshine_lock: tokio::sync::Mutex<()>,
 }
@@ -265,8 +267,9 @@ impl SidecarManager {
         Ok(())
     }
 
-    /// Configures & spawns Sunshine (reusing pre-warmed instance immediately when config matches),
-    /// applies per-app audio muting/exclusion, and starts the auto-pairing watcher.
+    /// Configures & spawns Sunshine (reusing pre-warmed instance immediately when config matches,
+    /// or unconditionally when `keep_alive_if_running` is true so existing friends are never kicked),
+    /// applies per-app audio muting/exclusion, and starts a serialized auto-pairing watcher.
     pub async fn start_sunshine_host(
         &self,
         app: &AppHandle,
@@ -274,6 +277,7 @@ impl SidecarManager {
         streaming: &StreamingSettings,
         excluded_audio_apps: &[String],
         peer_username: String,
+        keep_alive_if_running: bool,
     ) -> AppResult<String> {
         let requested_cfg =
             WarmConfig::from_inputs(permissions, streaming, excluded_audio_apps);
@@ -287,19 +291,33 @@ impl SidecarManager {
             .map_err(|e| AppError::Internal(format!("Failed to resolve app data dir: {e}")))?
             .join("sunshine");
 
-        // Apply per-app audio muting / PipeWire loopback now that a session is actually accepted.
-        let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps);
-
-        let reused = self.is_warm_sunshine_reusable(&requested_cfg)
-            && crate::net::tunnel::is_local_port_in_use(47989).await;
+        let is_alive = {
+            if let Ok(mut guard) = self.sunshine_child.lock() {
+                guard
+                    .as_mut()
+                    .is_some_and(|p| matches!(p.try_wait(), Ok(None)))
+            } else {
+                false
+            }
+        };
+        let port_ready = crate::net::tunnel::is_local_port_in_use(47989).await;
+        let reused = (keep_alive_if_running && is_alive && port_ready)
+            || (self.is_warm_sunshine_reusable(&requested_cfg) && port_ready);
 
         let creds = if reused {
-            tracing::info!("Reusing pre-warmed Sunshine instance (0s startup wait)");
+            tracing::info!(
+                keep_alive = keep_alive_if_running,
+                "Reusing running Sunshine instance (no restart)"
+            );
+            // Apply per-app audio muting only when transitioning from idle warm -> active.
+            if !keep_alive_if_running {
+                let _ = audio::apply_capture_exclusions(excluded_audio_apps);
+            }
             let (_, creds) = sunshine::prepare_sunshine_files(
                 &runtime_dir,
                 permissions,
                 streaming,
-                virtual_sink.as_deref(),
+                None,
             )?;
             creds
         } else {
@@ -317,6 +335,7 @@ impl SidecarManager {
                     "Port 47989 is already in use on this PC. {hint}"
                 )));
             }
+            let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps);
             let _ = app.emit(EVENT_SUNSHINE_STATE, "warming");
             self.spawn_sunshine_locked(app, permissions, streaming, virtual_sink.as_deref())
                 .await?;
@@ -333,21 +352,23 @@ impl SidecarManager {
             creds
         };
 
-        // Cancel any previous pairing watcher before starting a fresh one.
-        if let Ok(mut task) = self.pairing_task.lock() {
-            if let Some(handle) = task.take() {
-                handle.abort();
+        let watcher_key = peer_username.trim().to_ascii_lowercase();
+        if let Ok(mut tasks) = self.pairing_tasks.lock() {
+            if let Some(prev) = tasks.remove(&watcher_key) {
+                prev.abort();
             }
         }
 
         let pin = sunshine::generate_pairing_pin();
         let pin_for_task = pin.clone();
+        let api_lock = Arc::clone(&self.pairing_api_lock);
         let join = tokio::spawn(async move {
             if let Err(err) = sunshine::auto_approve_pairing(
                 creds,
                 pin_for_task,
                 peer_username,
                 Duration::from_secs(90),
+                api_lock,
             )
             .await
             {
@@ -355,8 +376,8 @@ impl SidecarManager {
             }
         });
 
-        if let Ok(mut task_guard) = self.pairing_task.lock() {
-            *task_guard = Some(join.abort_handle());
+        if let Ok(mut tasks) = self.pairing_tasks.lock() {
+            tasks.insert(watcher_key, join.abort_handle());
         }
 
         Ok(pin)
@@ -450,8 +471,8 @@ impl SidecarManager {
     }
 
     pub fn stop_sunshine(&self) {
-        if let Ok(mut task) = self.pairing_task.lock() {
-            if let Some(handle) = task.take() {
+        if let Ok(mut tasks) = self.pairing_tasks.lock() {
+            for (_, handle) in tasks.drain() {
                 handle.abort();
             }
         }

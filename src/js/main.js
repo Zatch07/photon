@@ -29,11 +29,12 @@ function updateTopbar() {
     networkBadge.className = store.networkReady ? "badge badge-online" : "badge";
   }
 
+  const hasSession = (store.activeSessions || []).length > 0;
   modeToggle?.setAttribute("data-active", store.mode);
-  modeToggle?.classList.toggle("is-locked", Boolean(store.activeSession));
+  modeToggle?.classList.toggle("is-locked", hasSession);
   if (modeToggle) {
-    modeToggle.title = store.activeSession
-      ? "Disconnect the active session before switching mode"
+    modeToggle.title = hasSession
+      ? "Disconnect all active sessions before switching mode"
       : "";
   }
   clientBtn?.classList.toggle("active", store.mode === "client");
@@ -120,9 +121,9 @@ function bindGlobalControls() {
     btn.addEventListener("click", async () => {
       const nextMode = btn.getAttribute("data-mode");
       if (nextMode === store.mode) return;
-      if (store.activeSession) {
+      if ((store.activeSessions || []).length > 0) {
         showToast(
-          "Disconnect the current session before switching between Host and Client mode.",
+          "Disconnect all active sessions before switching between Host and Client mode.",
           "error"
         );
         return;
@@ -211,8 +212,10 @@ async function subscribeBackendEvents() {
     openSessionModal(prompt);
   });
 
-  await listenEvent("photon://session-state", (session) => {
-    store.activeSession = session || null;
+  await listenEvent("photon://session-state", (payload) => {
+    const list = Array.isArray(payload) ? payload : payload ? [payload] : [];
+    store.activeSessions = list;
+    store.activeSession = list[0] || null;
     updateTopbar();
     if (store.route === "dashboard") {
       renderCurrentPage(false);
@@ -256,7 +259,13 @@ async function bootstrap() {
     store.friends = payload.friends;
     store.friendRequests = payload.friendRequests;
     store.networkReady = payload.networkReady;
-    store.activeSession = payload.activeSession || null;
+    const list = Array.isArray(payload.activeSessions)
+      ? payload.activeSessions
+      : payload.activeSession
+        ? [payload.activeSession]
+        : [];
+    store.activeSessions = list;
+    store.activeSession = list[0] || null;
   } catch (err) {
     showToast(String(err), "error");
   }
