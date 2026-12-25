@@ -224,11 +224,14 @@ pub fn generate_pairing_pin() -> String {
 
 /// Polls Sunshine's local `127.0.0.1:47990/api/pin` endpoint and auto-approves
 /// the incoming pairing request matching `pin` for the accepted friend.
+/// `api_lock` serializes concurrent multi-friend pairing attempts so two peers
+/// connecting simultaneously never steal each other's `pairing_id`.
 pub async fn auto_approve_pairing(
     creds: SunshineCredentials,
     pin: String,
     client_name: String,
     timeout: Duration,
+    api_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
 ) -> AppResult<()> {
     // Separate clients: GET /api/pin returns immediately, whereas POST /api/pin blocks
     // in Sunshine (`nvhttp.cpp:1188`) until Moonlight finishes the full multi-step handshake.
@@ -250,6 +253,8 @@ pub async fn auto_approve_pairing(
     let mut last_err: Option<String> = None;
 
     while tokio::time::Instant::now() < deadline {
+        // Hold api_lock briefly across checking, unpairing stale duplicates, and submitting PIN.
+        let _api_guard = api_lock.lock().await;
         match get_http
             .get(&pin_url)
             .basic_auth(&creds.username, Some(&creds.password))
@@ -264,6 +269,7 @@ pub async fn auto_approve_pairing(
                         &mut last_err,
                         format!("GET /api/pin returned HTTP {status}: {}", body.trim()),
                     );
+                    drop(_api_guard);
                     tokio::time::sleep(Duration::from_millis(750)).await;
                     continue;
                 }
@@ -339,6 +345,7 @@ pub async fn auto_approve_pairing(
                 log_dedup_err(&mut last_err, format!("GET /api/pin request failed: {err}"));
             }
         }
+        drop(_api_guard);
         tokio::time::sleep(Duration::from_millis(600)).await;
     }
 

@@ -65,19 +65,28 @@ function chatMessageMarkup(msg) {
  */
 export function updateTelemetryUI(telemetry) {
   const heroPath = document.getElementById("hero-path-badge");
-  const sessionPath = document.getElementById("session-path-badge");
-  const rttEl = document.getElementById("session-rtt-badge");
-  const rateEl = document.getElementById("session-rate-badge");
-
   const pathLabel = formatPathLabel(telemetry);
   if (heroPath) {
     heroPath.textContent = pathLabel;
     heroPath.classList.toggle("is-direct", telemetry?.connected && telemetry.pathKind === "direct");
     heroPath.classList.toggle("is-relay", telemetry?.connected && telemetry.pathKind === "relay");
   }
+
+  const peerId = telemetry?.peerEndpointId;
+  const scope = peerId
+    ? Array.from(document.querySelectorAll(".session-banner")).find(
+        (el) => el.getAttribute("data-peer-id") === peerId
+      )
+    : document.querySelector(".session-banner");
+  if (!scope) return;
+
+  const sessionPath = scope.querySelector(".js-session-path");
+  const rttEl = scope.querySelector(".js-session-rtt");
+  const rateEl = scope.querySelector(".js-session-rate");
+
   if (sessionPath) {
     sessionPath.textContent = pathLabel;
-    sessionPath.className = `badge ${
+    sessionPath.className = `badge js-session-path ${
       telemetry?.pathKind === "direct"
         ? "badge-online"
         : telemetry?.pathKind === "relay"
@@ -126,11 +135,20 @@ export function appendChatMessage(msg) {
  */
 export function renderDashboard(root, { navigate, rerender }) {
   const isHost = store.mode === "host";
-  const session = store.activeSession;
+  const sessions = store.activeSessions?.length
+    ? store.activeSessions
+    : store.activeSession
+      ? [store.activeSession]
+      : [];
+  const session = sessions[0] || null;
+  const hasAnySession = sessions.length > 0;
+  const connectedPeerIds = new Set(sessions.map((s) => s.peerEndpointId));
+  const MAX_HOST_SESSIONS = 4;
+  const hostFull = isHost && sessions.length >= MAX_HOST_SESSIONS;
   const telemetry = store.telemetry || EMPTY_TELEMETRY;
   const onlineCount = store.friends.filter((f) => f.status === "online").length;
   const reconnectFriend =
-    !isHost && !session && store.lastPeer
+    !isHost && !hasAnySession && store.lastPeer
       ? store.friends.find(
           (f) => f.endpointId === store.lastPeer.endpointId && f.status === "online"
         )
@@ -194,93 +212,113 @@ export function renderDashboard(root, { navigate, rerender }) {
       `
       : "";
 
-  const activeSessionBanner = session
+  const anyLiveTunnel = sessions.some((s) => s.tunnelActive);
+  const activeSessionBanner = hasAnySession
     ? `
-      <section class="card session-banner">
-        <div class="session-banner-top">
-          <div class="session-banner-title">
-            <span class="status-dot ${session.tunnelActive ? "online" : "offline"}" aria-hidden="true"></span>
-            Connected to <strong>${escapeHtml(session.peerUsername)}</strong>
-            <span class="badge ${session.tunnelActive ? "badge-online" : "badge-accent"}">
-              ${session.tunnelActive ? "QUIC Tunnel Live" : "Negotiating"}
-            </span>
-            <span id="session-path-badge" class="badge ${
-              telemetry.pathKind === "direct"
-                ? "badge-online"
-                : telemetry.pathKind === "relay"
-                  ? "badge-warn"
-                  : ""
-            }">${formatPathLabel(telemetry)}</span>
-            <span id="session-rtt-badge" class="badge mono">${
-              telemetry.connected && typeof telemetry.rttMs === "number"
-                ? `${telemetry.rttMs} ms`
-                : "— ms"
-            }</span>
-            <button id="session-ping-btn" class="badge latency-pill mono ${latencyTier(telemetry.rttMs)}" type="button" title="Run instant latency check to ${escapeHtml(session.peerUsername)}">Check Ping</button>
-            <span id="session-rate-badge" class="badge mono">${
-              telemetry.connected
-                ? `↓ ${telemetry.rxMbps.toFixed(1)} · ↑ ${telemetry.txMbps.toFixed(1)} Mbps`
-                : "↓ 0.0 · ↑ 0.0 Mbps"
-            }</span>
-          </div>
-          <button id="disconnect-session-btn" class="btn btn-danger btn-sm" type="button">
-            Disconnect
-          </button>
-        </div>
+      <div class="sessions-stack">
+        ${
+          sessions.length > 1
+            ? `<div class="sessions-head">
+                 <span class="badge badge-accent">Co-op Active · ${sessions.length}/${MAX_HOST_SESSIONS} Friends</span>
+                 <button id="disconnect-all-btn" class="btn btn-danger btn-sm" type="button">Disconnect All</button>
+               </div>`
+            : ""
+        }
+        ${sessions
+          .map((s) => {
+            const peerTel = store.telemetryByPeer?.[s.peerEndpointId] || telemetry;
+            return `
+              <section class="card session-banner" data-peer-id="${escapeHtml(s.peerEndpointId)}">
+                <div class="session-banner-top">
+                  <div class="session-banner-title">
+                    <span class="status-dot ${s.tunnelActive ? "online" : "offline"}" aria-hidden="true"></span>
+                    Connected to <strong>${escapeHtml(s.peerUsername)}</strong>
+                    <span class="badge ${s.tunnelActive ? "badge-online" : "badge-accent"}">
+                      ${s.tunnelActive ? "QUIC Tunnel Live" : "Negotiating"}
+                    </span>
+                    <span class="badge js-session-path ${
+                      peerTel.pathKind === "direct"
+                        ? "badge-online"
+                        : peerTel.pathKind === "relay"
+                          ? "badge-warn"
+                          : ""
+                    }">${formatPathLabel(peerTel)}</span>
+                    <span class="badge mono js-session-rtt">${
+                      peerTel.connected && typeof peerTel.rttMs === "number"
+                        ? `${peerTel.rttMs} ms`
+                        : "— ms"
+                    }</span>
+                    <button class="badge latency-pill mono js-session-ping-btn ${latencyTier(peerTel.rttMs)}" type="button" data-peer-id="${escapeHtml(s.peerEndpointId)}" title="Run instant latency check to ${escapeHtml(s.peerUsername)}">Check Ping</button>
+                    <span class="badge mono js-session-rate">${
+                      peerTel.connected
+                        ? `↓ ${peerTel.rxMbps.toFixed(1)} · ↑ ${peerTel.txMbps.toFixed(1)} Mbps`
+                        : "↓ 0.0 · ↑ 0.0 Mbps"
+                    }</span>
+                  </div>
+                  <button class="btn btn-danger btn-sm disconnect-peer-btn" type="button" data-peer-id="${escapeHtml(s.peerEndpointId)}">
+                    Disconnect
+                  </button>
+                </div>
 
-        <div class="packet-flow" aria-hidden="true">
-          <span class="flow-node">This PC</span>
-          <div class="flow-line">
-            <span class="flow-bead"></span>
-            <span class="flow-bead"></span>
-          </div>
-          <span class="flow-node">iroh QUIC</span>
-          <div class="flow-line">
-            <span class="flow-bead"></span>
-            <span class="flow-bead"></span>
-          </div>
-          <span class="flow-node">${escapeHtml(session.peerUsername)}</span>
-        </div>
+                <div class="packet-flow" aria-hidden="true">
+                  <span class="flow-node">This PC</span>
+                  <div class="flow-line">
+                    <span class="flow-bead"></span>
+                    <span class="flow-bead"></span>
+                  </div>
+                  <span class="flow-node">iroh QUIC</span>
+                  <div class="flow-line">
+                    <span class="flow-bead"></span>
+                    <span class="flow-bead"></span>
+                  </div>
+                  <span class="flow-node">${escapeHtml(s.peerUsername)}</span>
+                </div>
 
-        <div class="session-banner-top" style="flex-wrap: wrap; gap: 10px;">
-          <div class="card-desc mono" style="margin: 0; font-size: 11px;">
-            TCP ${escapeHtml((session.tcpPorts || []).join(", "))}
-            · UDP ${escapeHtml((session.udpPorts || []).join(", "))}
-          </div>
-          <div class="perm-pills">
-            <span class="badge ${session.permissions?.gamepad ? "badge-online" : ""}">
-              Gamepad ${session.permissions?.gamepad ? "ON" : "OFF"}
-            </span>
-            <span class="badge ${session.permissions?.mouse ? "badge-online" : ""}">
-              Mouse ${session.permissions?.mouse ? "ON" : "OFF"}
-            </span>
-            <span class="badge ${session.permissions?.keyboard ? "badge-online" : ""}">
-              Keyboard ${session.permissions?.keyboard ? "ON" : "OFF"}
-            </span>
-          </div>
-        </div>
+                <div class="session-banner-top" style="flex-wrap: wrap; gap: 10px;">
+                  <div class="card-desc mono" style="margin: 0; font-size: 11px;">
+                    TCP ${escapeHtml((s.tcpPorts || []).join(", "))}
+                    · UDP ${escapeHtml((s.udpPorts || []).join(", "))}
+                  </div>
+                  <div class="perm-pills">
+                    <span class="badge ${s.permissions?.gamepad ? "badge-online" : ""}">
+                      Gamepad ${s.permissions?.gamepad ? "ON" : "OFF"}
+                    </span>
+                    <span class="badge ${s.permissions?.mouse ? "badge-online" : ""}">
+                      Mouse ${s.permissions?.mouse ? "ON" : "OFF"}
+                    </span>
+                    <span class="badge ${s.permissions?.keyboard ? "badge-online" : ""}">
+                      Keyboard ${s.permissions?.keyboard ? "ON" : "OFF"}
+                    </span>
+                  </div>
+                </div>
+              </section>
+            `;
+          })
+          .join("")}
 
         ${
-          session.tunnelActive
+          anyLiveTunnel
             ? `
-              <div class="chat-panel">
-                <div class="chat-log" id="chat-log">
-                  ${
-                    store.chatMessages.length === 0
-                      ? `<div class="chat-empty">Encrypted quick chat — share game codes or links directly over QUIC.</div>`
-                      : store.chatMessages.map(chatMessageMarkup).join("")
-                  }
+              <section class="card" style="padding: 12px 16px;">
+                <div class="chat-panel" style="margin-top: 0; padding-top: 0; border-top: none;">
+                  <div class="chat-log" id="chat-log">
+                    ${
+                      store.chatMessages.length === 0
+                        ? `<div class="chat-empty">Encrypted quick chat${sessions.length > 1 ? " (broadcasts to all connected friends)" : ""} — share game codes or links directly over QUIC.</div>`
+                        : store.chatMessages.map(chatMessageMarkup).join("")
+                    }
+                  </div>
+                  <form id="chat-form" class="chat-form">
+                    <input id="chat-input" class="input" type="text" maxlength="512" placeholder="Send a message or room code…" autocomplete="off" />
+                    <button id="chat-paste-btn" class="btn btn-secondary btn-sm" type="button" title="Paste clipboard and send">Paste</button>
+                    <button class="btn btn-primary btn-sm" type="submit">Send</button>
+                  </form>
                 </div>
-                <form id="chat-form" class="chat-form">
-                  <input id="chat-input" class="input" type="text" maxlength="512" placeholder="Send a message or room code…" autocomplete="off" />
-                  <button id="chat-paste-btn" class="btn btn-secondary btn-sm" type="button" title="Paste clipboard and send">Paste</button>
-                  <button class="btn btn-primary btn-sm" type="submit">Send</button>
-                </form>
-              </div>
+              </section>
             `
             : ""
         }
-      </section>
+      </div>
     `
     : "";
 
@@ -309,18 +347,23 @@ export function renderDashboard(root, { navigate, rerender }) {
           ${store.friends
             .map((friend) => {
               const online = friend.status === "online";
-              const canRequest = !isHost && online && !session;
-              const label = session
-                ? "Session active"
-                : isHost
-                  ? online
-                    ? friend.autoAccept
-                      ? "Auto-Accept Ready"
-                      : "Waiting for request"
-                    : "Offline"
-                  : online
-                    ? "Request Session"
-                    : "Offline";
+              const isConnected = connectedPeerIds.has(friend.endpointId);
+              const canRequest = !isHost && online && !hasAnySession;
+              const label = isConnected
+                ? "Connected"
+                : !isHost && hasAnySession
+                  ? "Session active"
+                  : isHost
+                    ? online
+                      ? hostFull
+                        ? "Host Full (4/4)"
+                        : friend.autoAccept
+                          ? "Auto-Accept Ready"
+                          : "Waiting for request"
+                      : "Offline"
+                    : online
+                      ? "Request Session"
+                      : "Offline";
               return `
                 <article class="friend-card" data-endpoint-id="${escapeHtml(friend.endpointId)}">
                   <div class="friend-card-top">
@@ -398,6 +441,7 @@ export function renderDashboard(root, { navigate, rerender }) {
                   : ""
             }">${formatPathLabel(telemetry)}</span>
             <span class="micro-badge">Whitelist Only</span>
+            ${isHost && sessions.length > 0 ? `<span class="micro-badge is-direct">Co-op: ${sessions.length}/${MAX_HOST_SESSIONS}</span>` : ""}
           </div>
         </div>
       </div>
@@ -417,7 +461,7 @@ export function renderDashboard(root, { navigate, rerender }) {
 
     ${quickQualityCard}
     ${conflictBanner}
-    ${inputCheckMarkup({ mode: store.mode, session })}
+    ${inputCheckMarkup({ mode: store.mode, session, sessions })}
     ${activeSessionBanner}
     ${friendsMarkup}
   `;
@@ -425,7 +469,9 @@ export function renderDashboard(root, { navigate, rerender }) {
   mountInputCheck(root, {
     mode: store.mode,
     session,
+    sessions,
     remoteInput: store.remoteInput,
+    remoteInputs: store.remoteInputs,
   });
 
   // Snap sliding thumbs to the active quality buttons without animating on initial render.
@@ -524,27 +570,30 @@ export function renderDashboard(root, { navigate, rerender }) {
     });
   });
 
-  root.querySelector("#session-ping-btn")?.addEventListener("click", async (e) => {
-    const btn = e.currentTarget;
-    if (!session?.peerEndpointId) return;
-    btn.disabled = true;
-    btn.textContent = "Pinging…";
-    try {
-      const ms = await api.pingFriend(session.peerEndpointId);
-      if (typeof ms === "number") {
-        btn.textContent = `${ms} ms`;
-        btn.className = `badge latency-pill mono ${latencyTier(ms)}`;
-        showToast(`Ping to ${session.peerUsername}: ${ms} ms`, "success");
-      } else {
-        btn.textContent = "Timeout";
-        showToast("Latency check timed out.", "error");
+  root.querySelectorAll(".js-session-ping-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const peerId = btn.getAttribute("data-peer-id");
+      if (!peerId) return;
+      btn.disabled = true;
+      btn.textContent = "Pinging…";
+      try {
+        const ms = await api.pingFriend(peerId);
+        if (typeof ms === "number") {
+          btn.textContent = `${ms} ms`;
+          btn.className = `badge latency-pill mono js-session-ping-btn ${latencyTier(ms)}`;
+          const friend = store.friends.find((f) => f.endpointId === peerId);
+          showToast(`Ping to ${friend?.username || "peer"}: ${ms} ms`, "success");
+        } else {
+          btn.textContent = "Timeout";
+          showToast("Latency check timed out.", "error");
+        }
+      } catch (err) {
+        btn.textContent = "Check Ping";
+        showToast(String(err), "error");
+      } finally {
+        btn.disabled = false;
       }
-    } catch (err) {
-      btn.textContent = "Check Ping";
-      showToast(String(err), "error");
-    } finally {
-      btn.disabled = false;
-    }
+    });
   });
 
   root.querySelectorAll(".chat-copy-btn").forEach((btn) => {
@@ -621,15 +670,32 @@ export function renderDashboard(root, { navigate, rerender }) {
     }
   });
 
-  root.querySelector("#disconnect-session-btn")?.addEventListener("click", async (e) => {
+  root.querySelectorAll(".disconnect-peer-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const peerId = btn.getAttribute("data-peer-id");
+      btn.disabled = true;
+      try {
+        await api.stopSession(peerId);
+        showToast("Friend disconnected.");
+      } catch (err) {
+        showToast(String(err), "error");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  root.querySelector("#disconnect-all-btn")?.addEventListener("click", async (e) => {
     e.currentTarget.disabled = true;
     try {
-      await api.stopSession();
+      await api.stopSession(null);
       store.activeSession = null;
+      store.activeSessions = [];
       store.remoteInput = { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false };
+      store.remoteInputs = {};
       store.telemetry = { ...EMPTY_TELEMETRY };
+      store.telemetryByPeer = {};
       store.chatMessages = [];
-      showToast("Session disconnected.");
+      showToast("All sessions disconnected.");
       rerender();
     } catch (err) {
       showToast(String(err), "error");

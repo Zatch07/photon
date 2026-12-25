@@ -49,7 +49,8 @@ export const api = {
     invoke("respond_session_request", { sessionId, accepted, permissions }),
   reportClientInput: (activity) => invoke("report_client_input", { activity }),
   sendChatMessage: (text) => invoke("send_chat_message", { text }),
-  stopSession: () => invoke("stop_session"),
+  stopSession: (peerEndpointId) =>
+    invoke("stop_session", { peerEndpointId: peerEndpointId || null }),
 
   getDependencyStatus: () => invoke("get_dependency_status"),
   installDependencies: () => invoke("install_dependencies"),

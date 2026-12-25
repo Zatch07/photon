@@ -3,15 +3,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::Connection;
+use tauri::{AppHandle, Emitter};
 use tokio::sync::{oneshot, RwLock};
 
 use crate::models::{ActiveSessionInfo, AppMode, InputPermissions};
 use crate::net::presence::PresenceTracker;
 use crate::net::protocol::SessionResponse;
-use crate::net::tunnel::{TunnelHandle, SUNSHINE_TCP_PORTS, SUNSHINE_UDP_PORTS};
+use crate::net::tunnel::{
+    TunnelHandle, EVENT_SESSIONS_STATE, EVENT_SESSION_STATE, SUNSHINE_TCP_PORTS,
+    SUNSHINE_UDP_PORTS,
+};
 use crate::net::NetworkHandle;
 use crate::sidecar::SidecarManager;
 use crate::storage::Storage;
+
+/// Maximum simultaneous friends connected to a Host (matches XInput's 4-controller limit).
+pub const MAX_HOST_SESSIONS: usize = 4;
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
@@ -19,12 +26,25 @@ pub struct AppState {
     pub mode: Arc<RwLock<AppMode>>,
     pub presence: Arc<PresenceTracker>,
     pub pending_sessions: Arc<PendingSessions>,
-    pub active_session: Arc<RwLock<Option<ActiveSession>>>,
+    pub active_sessions: Arc<RwLock<HashMap<String, ActiveSession>>>,
     pub network: RwLock<Option<NetworkHandle>>,
     pub sidecars: Arc<SidecarManager>,
     pub client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
-    pub host_tunnel_conn: Arc<RwLock<Option<Connection>>>,
+    pub host_tunnel_conns: Arc<RwLock<HashMap<String, Connection>>>,
     pub quitting: AtomicBool,
+}
+
+/// Returns a stably sorted snapshot of all active sessions for UI emission.
+pub fn sessions_snapshot(map: &HashMap<String, ActiveSession>) -> Vec<ActiveSessionInfo> {
+    let mut list: Vec<ActiveSessionInfo> = map.values().map(ActiveSession::to_info).collect();
+    list.sort_by_key(|s| s.peer_username.to_lowercase());
+    list
+}
+
+/// Emits both `photon://sessions-state` (list) and `photon://session-state` (first/legacy).
+pub fn emit_sessions_state(app: &AppHandle, list: &[ActiveSessionInfo]) {
+    let _ = app.emit(EVENT_SESSIONS_STATE, list);
+    let _ = app.emit(EVENT_SESSION_STATE, list.first().cloned());
 }
 
 struct PendingWaiter {
@@ -134,11 +154,11 @@ impl AppState {
             mode: Arc::new(RwLock::new(initial_mode)),
             presence: Arc::new(PresenceTracker::new()),
             pending_sessions: Arc::new(PendingSessions::new()),
-            active_session: Arc::new(RwLock::new(None)),
+            active_sessions: Arc::new(RwLock::new(HashMap::new())),
             network: RwLock::new(None),
             sidecars: Arc::new(SidecarManager::new()),
             client_tunnel: Arc::new(RwLock::new(None)),
-            host_tunnel_conn: Arc::new(RwLock::new(None)),
+            host_tunnel_conns: Arc::new(RwLock::new(HashMap::new())),
             quitting: AtomicBool::new(false),
         }
     }

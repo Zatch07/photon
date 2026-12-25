@@ -2,6 +2,7 @@ pub mod deps;
 pub mod moonlight;
 pub mod sunshine;
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -58,7 +59,8 @@ impl RunningProcess {
 pub struct SidecarManager {
     sunshine_child: Mutex<Option<RunningProcess>>,
     moonlight_child: Mutex<Option<RunningProcess>>,
-    pairing_task: Mutex<Option<AbortHandle>>,
+    pairing_tasks: Mutex<HashMap<String, AbortHandle>>,
+    pairing_api_lock: Arc<tokio::sync::Mutex<()>>,
     sunshine_lock: tokio::sync::Mutex<()>,
 }
 
@@ -90,8 +92,9 @@ impl SidecarManager {
             .unwrap_or(false)
     }
 
-    /// Configures & spawns Sunshine strictly on an accepted connection request,
-    /// applies per-app audio muting/exclusion, and starts the auto-pairing watcher.
+    /// Configures & spawns Sunshine strictly on an accepted connection request.
+    /// When `keep_alive_if_running` is true and Sunshine is already serving an existing friend,
+    /// reuses the running instance without restarting or kicking anyone.
     pub async fn start_sunshine_host(
         &self,
         app: &AppHandle,
@@ -99,24 +102,10 @@ impl SidecarManager {
         streaming: &StreamingSettings,
         excluded_audio_apps: &[String],
         peer_username: String,
+        keep_alive_if_running: bool,
     ) -> AppResult<String> {
-        // Serialize Sunshine restarts so concurrent requests never kill each other mid-boot.
+        // Serialize Sunshine starts so concurrent requests never kill each other mid-boot.
         let _guard = self.sunshine_lock.lock().await;
-        self.stop_sunshine();
-
-        // Fail immediately if a standalone Sunshine instance already owns port 47989.
-        if crate::net::tunnel::is_local_port_in_use(47989).await {
-            let hint = if crate::net::tunnel::is_sunshine_service_running() {
-                "Stop standalone SunshineService first (Admin PowerShell: Stop-Service SunshineService -Force; Set-Service SunshineService -StartupType Manual)."
-            } else if cfg!(windows) {
-                "Close the other running Sunshine instance before hosting with Photon."
-            } else {
-                "Stop the other running Sunshine instance (e.g. systemctl --user stop sunshine) before hosting with Photon."
-            };
-            return Err(AppError::Conflict(format!(
-                "Port 47989 is already in use on this PC. {hint}"
-            )));
-        }
 
         let runtime_dir = app
             .path()
@@ -124,85 +113,131 @@ impl SidecarManager {
             .map_err(|e| AppError::Internal(format!("Failed to resolve app data dir: {e}")))?
             .join("sunshine");
 
-        // Apply per-app audio muting / PipeWire loopback now that a session is actually accepted.
-        let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps);
-        let (conf_path, creds) = sunshine::prepare_sunshine_files(
-            &runtime_dir,
-            permissions,
-            streaming,
-            virtual_sink.as_deref(),
-        )?;
-
-        let conf_arg = conf_path.to_string_lossy().to_string();
-        let proc = if let Some(system_bin) = deps::find_sunshine() {
-            let bin_dir = system_bin
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(PathBuf::from);
-            tracing::info!(bin = %system_bin.display(), cwd = ?bin_dir, conf = %conf_arg, "Spawning system Sunshine");
-            seed_system_sunshine_creds(&system_bin, &conf_arg, &creds);
-            let mut cmd = std::process::Command::new(&system_bin);
-            // Sunshine loads relative assets (e.g. DirectX shaders) from its install directory.
-            if let Some(dir) = bin_dir {
-                cmd.current_dir(dir);
+        let is_alive = {
+            if let Ok(mut guard) = self.sunshine_child.lock() {
+                guard
+                    .as_mut()
+                    .is_some_and(|p| matches!(p.try_wait(), Ok(None)))
+            } else {
+                false
             }
-            let mut child = cmd
-                .arg(&conf_arg)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| AppError::Internal(format!("Failed to start Sunshine: {e}")))?;
-            pipe_std_child_logs(&mut child, "sunshine");
-            RunningProcess::System(child)
-        } else if has_real_bundled_sidecar("sunshine") {
-            let _ = sunshine::ensure_sunshine_creds(app, &conf_path, &creds).await;
-            let (rx, child) = app
-                .shell()
-                .sidecar("sunshine")
-                .map_err(|e| AppError::Internal(format!("Sunshine sidecar unavailable: {e}")))?
-                .arg(&conf_arg)
-                .spawn()
-                .map_err(|e| AppError::Internal(format!("Failed to spawn Sunshine sidecar: {e}")))?;
-            pipe_sidecar_logs(rx, "sunshine");
-            RunningProcess::Sidecar(child)
+        };
+        let port_ready = crate::net::tunnel::is_local_port_in_use(47989).await;
+        let reused = keep_alive_if_running && is_alive && port_ready;
+
+        let creds = if reused {
+            tracing::info!(
+                peer = %peer_username,
+                "Reusing running Sunshine instance for additional co-op friend (no restart)"
+            );
+            let (_, creds) = sunshine::prepare_sunshine_files(
+                &runtime_dir,
+                permissions,
+                streaming,
+                None,
+            )?;
+            creds
         } else {
-            return Err(AppError::NotFound(
-                "Sunshine is not installed. Use Settings → Streaming Engines to install it.".into(),
-            ));
+            self.stop_sunshine();
+
+            // Fail immediately if a standalone Sunshine instance already owns port 47989.
+            if crate::net::tunnel::is_local_port_in_use(47989).await {
+                let hint = if crate::net::tunnel::is_sunshine_service_running() {
+                    "Stop standalone SunshineService first (Admin PowerShell: Stop-Service SunshineService -Force; Set-Service SunshineService -StartupType Manual)."
+                } else if cfg!(windows) {
+                    "Close the other running Sunshine instance before hosting with Photon."
+                } else {
+                    "Stop the other running Sunshine instance (e.g. systemctl --user stop sunshine) before hosting with Photon."
+                };
+                return Err(AppError::Conflict(format!(
+                    "Port 47989 is already in use on this PC. {hint}"
+                )));
+            }
+
+            // Apply per-app audio muting / PipeWire loopback now that a session is actually accepted.
+            let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps);
+            let (conf_path, creds) = sunshine::prepare_sunshine_files(
+                &runtime_dir,
+                permissions,
+                streaming,
+                virtual_sink.as_deref(),
+            )?;
+
+            let conf_arg = conf_path.to_string_lossy().to_string();
+            let proc = if let Some(system_bin) = deps::find_sunshine() {
+                let bin_dir = system_bin
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(PathBuf::from);
+                tracing::info!(bin = %system_bin.display(), cwd = ?bin_dir, conf = %conf_arg, "Spawning system Sunshine");
+                seed_system_sunshine_creds(&system_bin, &conf_arg, &creds);
+                let mut cmd = std::process::Command::new(&system_bin);
+                // Sunshine loads relative assets (e.g. DirectX shaders) from its install directory.
+                if let Some(dir) = bin_dir {
+                    cmd.current_dir(dir);
+                }
+                let mut child = cmd
+                    .arg(&conf_arg)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| AppError::Internal(format!("Failed to start Sunshine: {e}")))?;
+                pipe_std_child_logs(&mut child, "sunshine");
+                RunningProcess::System(child)
+            } else if has_real_bundled_sidecar("sunshine") {
+                let _ = sunshine::ensure_sunshine_creds(app, &conf_path, &creds).await;
+                let (rx, child) = app
+                    .shell()
+                    .sidecar("sunshine")
+                    .map_err(|e| AppError::Internal(format!("Sunshine sidecar unavailable: {e}")))?
+                    .arg(&conf_arg)
+                    .spawn()
+                    .map_err(|e| AppError::Internal(format!("Failed to spawn Sunshine sidecar: {e}")))?;
+                pipe_sidecar_logs(rx, "sunshine");
+                RunningProcess::Sidecar(child)
+            } else {
+                return Err(AppError::NotFound(
+                    "Sunshine is not installed. Use Settings → Streaming Engines to install it.".into(),
+                ));
+            };
+
+            let pid = proc.id();
+            if let Ok(mut guard) = self.sunshine_child.lock() {
+                *guard = Some(proc);
+            }
+            let started_at = Instant::now();
+            tracing::info!(pid, "Started Sunshine bound to 127.0.0.1; waiting for port 47989");
+
+            if let Err(err) = self.wait_for_sunshine_ready(Duration::from_secs(60)).await {
+                tracing::error!(%err, elapsed_s = started_at.elapsed().as_secs(), "Sunshine did not become ready");
+                self.stop_sunshine();
+                return Err(err);
+            }
+            tracing::info!(
+                elapsed_s = started_at.elapsed().as_secs(),
+                "Sunshine is ready and accepting connections on 127.0.0.1:47989"
+            );
+            creds
         };
 
-        let pid = proc.id();
-        if let Ok(mut guard) = self.sunshine_child.lock() {
-            *guard = Some(proc);
-        }
-        let started_at = Instant::now();
-        tracing::info!(pid, "Started Sunshine bound to 127.0.0.1; waiting for port 47989");
-
-        if let Err(err) = self.wait_for_sunshine_ready(Duration::from_secs(60)).await {
-            tracing::error!(%err, elapsed_s = started_at.elapsed().as_secs(), "Sunshine did not become ready");
-            self.stop_sunshine();
-            return Err(err);
-        }
-        tracing::info!(
-            elapsed_s = started_at.elapsed().as_secs(),
-            "Sunshine is ready and accepting connections on 127.0.0.1:47989"
-        );
-
-        // Cancel any previous pairing watcher before starting a fresh one.
-        if let Ok(mut task) = self.pairing_task.lock() {
-            if let Some(handle) = task.take() {
+        // Cancel any previous pairing watcher for THIS same peer without disturbing other friends.
+        let watcher_key = peer_username.clone();
+        if let Ok(mut tasks) = self.pairing_tasks.lock() {
+            if let Some(handle) = tasks.remove(&watcher_key) {
                 handle.abort();
             }
         }
 
         let pin = sunshine::generate_pairing_pin();
         let pin_for_task = pin.clone();
+        let api_lock = Arc::clone(&self.pairing_api_lock);
         let join = tokio::spawn(async move {
             if let Err(err) = sunshine::auto_approve_pairing(
                 creds,
                 pin_for_task,
                 peer_username,
                 Duration::from_secs(90),
+                api_lock,
             )
             .await
             {
@@ -210,8 +245,8 @@ impl SidecarManager {
             }
         });
 
-        if let Ok(mut task_guard) = self.pairing_task.lock() {
-            *task_guard = Some(join.abort_handle());
+        if let Ok(mut tasks) = self.pairing_tasks.lock() {
+            tasks.insert(watcher_key, join.abort_handle());
         }
 
         Ok(pin)
@@ -305,8 +340,8 @@ impl SidecarManager {
     }
 
     pub fn stop_sunshine(&self) {
-        if let Ok(mut task) = self.pairing_task.lock() {
-            if let Some(handle) = task.take() {
+        if let Ok(mut tasks) = self.pairing_tasks.lock() {
+            for (_, handle) in tasks.drain() {
                 handle.abort();
             }
         }

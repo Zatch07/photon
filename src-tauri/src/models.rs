@@ -90,9 +90,11 @@ pub struct InputPermissions {
 
 /// Boolean-only live input activity telemetry sent from Client to Host
 /// during an active session (never contains key codes, text, or coordinates).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InputActivityPayload {
+    #[serde(default)]
+    pub peer_endpoint_id: Option<String>,
     pub mouse: bool,
     pub keyboard: bool,
     pub gamepad: bool,
@@ -103,6 +105,8 @@ pub struct InputActivityPayload {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionTelemetry {
+    #[serde(default)]
+    pub peer_endpoint_id: Option<String>,
     pub connected: bool,
     /// `"direct"`, `"relay"`, or `"unknown"`.
     pub path_kind: String,
@@ -204,6 +208,8 @@ pub struct BootstrapPayload {
     pub friend_requests: Vec<FriendRequestRecord>,
     pub network_ready: bool,
     pub active_session: Option<ActiveSessionInfo>,
+    #[serde(default)]
+    pub active_sessions: Vec<ActiveSessionInfo>,
 }
 
 /// Incoming session request payload shown in the Host approval modal (Phase 3).
@@ -215,6 +221,8 @@ pub struct IncomingSessionPrompt {
     pub peer_username: String,
     pub requested_mode: AppMode,
     pub suggested_permissions: InputPermissions,
+    #[serde(default)]
+    pub permissions_locked: bool,
 }
 
 /// Result of creating/sending an outgoing friend request.

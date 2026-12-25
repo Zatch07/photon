@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,10 +20,10 @@ use crate::net::presence::{PresenceTracker, PresenceUpdatePayload, EVENT_PRESENC
 use crate::net::protocol::{
     decode_message, encode_message, ControlMessage, SessionResponse, MAX_CONTROL_MSG_BYTES,
 };
-use crate::net::tunnel::{TunnelHandle, EVENT_SESSION_STATE};
+use crate::net::tunnel::TunnelHandle;
 use crate::net::CONTROL_ALPN;
 use crate::sidecar::SidecarManager;
-use crate::state::{ActiveSession, PendingSessions};
+use crate::state::{emit_sessions_state, sessions_snapshot, ActiveSession, PendingSessions, MAX_HOST_SESSIONS};
 use crate::storage::Storage;
 
 pub const EVENT_FRIEND_REQUEST: &str = "photon://friend-request";
@@ -48,8 +49,9 @@ pub struct ControlHandler {
     presence: Arc<PresenceTracker>,
     mode: Arc<RwLock<AppMode>>,
     pending_sessions: Arc<PendingSessions>,
-    active_session: Arc<RwLock<Option<ActiveSession>>>,
+    active_sessions: Arc<RwLock<HashMap<String, ActiveSession>>>,
     client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
+    host_tunnel_conns: Arc<RwLock<HashMap<String, Connection>>>,
     sidecars: Arc<SidecarManager>,
 }
 
@@ -60,14 +62,16 @@ impl std::fmt::Debug for ControlHandler {
 }
 
 impl ControlHandler {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         app: AppHandle,
         storage: Arc<Storage>,
         presence: Arc<PresenceTracker>,
         mode: Arc<RwLock<AppMode>>,
         pending_sessions: Arc<PendingSessions>,
-        active_session: Arc<RwLock<Option<ActiveSession>>>,
+        active_sessions: Arc<RwLock<HashMap<String, ActiveSession>>>,
         client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
+        host_tunnel_conns: Arc<RwLock<HashMap<String, Connection>>>,
         sidecars: Arc<SidecarManager>,
     ) -> Self {
         Self {
@@ -76,8 +80,9 @@ impl ControlHandler {
             presence,
             mode,
             pending_sessions,
-            active_session,
+            active_sessions,
             client_tunnel,
+            host_tunnel_conns,
             sidecars,
         }
     }
@@ -270,25 +275,35 @@ impl ControlHandler {
                     )));
                 }
 
-                // Decline cleanly if already inside an active streaming session.
-                if self.active_session.read().await.is_some() {
+                // Allow up to MAX_HOST_SESSIONS (4) concurrent friends for split-screen co-op.
+                let (existing_count, existing_perms, is_reconnecting) = {
+                    let guard = self.active_sessions.read().await;
+                    let shared = guard.values().next().map(|s| s.permissions);
+                    (guard.len(), shared, guard.contains_key(&remote_str))
+                };
+                if !is_reconnecting && existing_count >= MAX_HOST_SESSIONS {
                     return Ok(Some(ControlMessage::SessionResponse(
                         SessionResponse::Declined {
                             session_id,
-                            reason: Some("Host is already in an active session.".into()),
+                            reason: Some(format!(
+                                "Host is full ({MAX_HOST_SESSIONS}/{MAX_HOST_SESSIONS} friends connected)."
+                            )),
                         },
                     )));
                 }
 
+                let permissions_locked = existing_perms.is_some() && !is_reconnecting;
                 let friend_record = self.storage.get_friend(&remote_str).ok().flatten();
                 let display_username = friend_record
                     .as_ref()
                     .map(|f| f.username.clone())
                     .unwrap_or_else(|| username.clone());
-                let saved_permissions = friend_record
-                    .as_ref()
-                    .map(|f| f.default_permissions)
-                    .unwrap_or_default();
+                let saved_permissions = existing_perms.unwrap_or_else(|| {
+                    friend_record
+                        .as_ref()
+                        .map(|f| f.default_permissions)
+                        .unwrap_or_default()
+                });
                 let is_auto_accept = friend_record
                     .as_ref()
                     .map(|f| f.auto_accept)
@@ -314,6 +329,7 @@ impl ControlHandler {
                             &settings.streaming,
                             &settings.excluded_audio_apps,
                             display_username.clone(),
+                            existing_count > 0,
                         )
                         .await
                     {
@@ -349,6 +365,7 @@ impl ControlHandler {
                         peer_username: display_username.clone(),
                         requested_mode: requester_mode,
                         suggested_permissions: saved_permissions,
+                        permissions_locked,
                     };
 
                     let _ = self.app.emit(EVENT_SESSION_REQUEST, &prompt);
@@ -374,15 +391,16 @@ impl ControlHandler {
                     let my_mode = *self.mode.read().await;
                     let session = ActiveSession {
                         session_id: session_id.clone(),
-                        peer_endpoint_id: remote_str,
+                        peer_endpoint_id: remote_str.clone(),
                         peer_username: display_username,
                         role: my_mode,
                         permissions: *permissions,
                         tunnel_active: false,
                     };
-                    let info = session.to_info();
-                    *self.active_session.write().await = Some(session);
-                    let _ = self.app.emit(EVENT_SESSION_STATE, Some(info));
+                    let mut guard = self.active_sessions.write().await;
+                    guard.insert(remote_str, session);
+                    let snap = sessions_snapshot(&guard);
+                    emit_sessions_state(&self.app, &snap);
                 }
 
                 Ok(Some(ControlMessage::SessionResponse(response)))
@@ -392,21 +410,28 @@ impl ControlHandler {
                 if !is_friend {
                     return Err(b"not-a-friend");
                 }
-                let mut guard = self.active_session.write().await;
-                let matches = guard
-                    .as_ref()
-                    .map(|s| s.session_id == session_id && s.peer_endpoint_id == remote_str)
-                    .unwrap_or(false);
-                if matches {
-                    *guard = None;
-                    drop(guard);
+                let (removed, remaining_snap, empty) = {
+                    let mut guard = self.active_sessions.write().await;
+                    let matches = guard
+                        .get(&remote_str)
+                        .map(|s| s.session_id == session_id)
+                        .unwrap_or(false);
+                    if matches {
+                        guard.remove(&remote_str);
+                        (true, sessions_snapshot(&guard), guard.is_empty())
+                    } else {
+                        (false, Vec::new(), guard.is_empty())
+                    }
+                };
+                if removed {
+                    self.host_tunnel_conns.write().await.remove(&remote_str);
                     if let Some(tunnel) = self.client_tunnel.write().await.take() {
                         tunnel.stop();
                     }
-                    self.sidecars.stop_all();
-                    let _ = self
-                        .app
-                        .emit(EVENT_SESSION_STATE, Option::<crate::models::ActiveSessionInfo>::None);
+                    if empty {
+                        self.sidecars.stop_all();
+                    }
+                    emit_sessions_state(&self.app, &remaining_snap);
                 }
                 Ok(Some(ControlMessage::Ack {
                     accepted: true,

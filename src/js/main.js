@@ -218,27 +218,45 @@ async function subscribeBackendEvents() {
     openSessionModal(prompt);
   });
 
-  await listenEvent("photon://session-state", (session) => {
-    const prevId = store.activeSession?.sessionId || null;
-    store.activeSession = session || null;
-    if (session?.role === "client" && session.peerEndpointId) {
-      saveLastPeer(session.peerEndpointId, session.peerUsername);
+  const syncSessions = (list) => {
+    const arr = Array.isArray(list) ? list : [];
+    const prevIds = new Set(store.activeSessions.map((s) => s.peerEndpointId));
+    const nextIds = new Set(arr.map((s) => s.peerEndpointId));
+    for (const oldId of prevIds) {
+      if (!nextIds.has(oldId)) {
+        delete store.remoteInputs[oldId];
+        delete store.telemetryByPeer[oldId];
+      }
     }
-    if (!session || !session.tunnelActive) {
+    store.activeSessions = arr;
+    store.activeSession = arr[0] || null;
+    if (store.activeSession?.role === "client" && store.activeSession.peerEndpointId) {
+      saveLastPeer(store.activeSession.peerEndpointId, store.activeSession.peerUsername);
+    }
+    if (arr.length === 0) {
       store.remoteInput = { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false };
+      store.remoteInputs = {};
       store.telemetry = { ...EMPTY_TELEMETRY };
-    }
-    if (!session || (prevId && session.sessionId !== prevId)) {
+      store.telemetryByPeer = {};
       store.chatMessages = [];
     }
     updateTopbar();
     if (store.route === "dashboard") {
       renderCurrentPage(false);
     }
+  };
+
+  await listenEvent("photon://sessions-state", syncSessions);
+
+  await listenEvent("photon://session-state", (session) => {
+    if (store.activeSessions.length <= 1) {
+      syncSessions(session ? [session] : []);
+    }
   });
 
   await listenEvent("photon://telemetry", (payload) => {
-    store.telemetry = {
+    const clean = {
+      peerEndpointId: payload?.peerEndpointId || null,
       connected: Boolean(payload?.connected),
       pathKind: payload?.pathKind || "unknown",
       rttMs: typeof payload?.rttMs === "number" ? payload.rttMs : null,
@@ -246,8 +264,12 @@ async function subscribeBackendEvents() {
       rxMbps: typeof payload?.rxMbps === "number" ? payload.rxMbps : 0,
       relayUrl: payload?.relayUrl || null,
     };
+    if (clean.peerEndpointId) {
+      store.telemetryByPeer[clean.peerEndpointId] = clean;
+    }
+    store.telemetry = clean;
     if (store.route === "dashboard") {
-      updateTelemetryUI(store.telemetry);
+      updateTelemetryUI(clean);
     }
   });
 
@@ -255,7 +277,7 @@ async function subscribeBackendEvents() {
     if (!msg?.text) return;
     store.chatMessages.push(msg);
     if (store.chatMessages.length > 50) store.chatMessages.shift();
-    if (store.route === "dashboard" && store.activeSession) {
+    if (store.route === "dashboard" && store.activeSessions.length > 0) {
       appendChatMessage(msg);
     } else if (!msg.fromSelf) {
       showToast(`${msg.sender}: ${msg.text.slice(0, 60)}`);
@@ -263,14 +285,19 @@ async function subscribeBackendEvents() {
   });
 
   await listenEvent("photon://remote-input", (payload) => {
-    store.remoteInput = {
+    const clean = {
+      peerEndpointId: payload?.peerEndpointId || null,
       mouse: Boolean(payload?.mouse),
       keyboard: Boolean(payload?.keyboard),
       gamepad: Boolean(payload?.gamepad),
       gamepadConnected: Boolean(payload?.gamepadConnected),
     };
-    if (store.route === "dashboard" && store.mode === "host" && store.activeSession) {
-      applyRemoteInput(store.remoteInput);
+    store.remoteInput = clean;
+    if (clean.peerEndpointId) {
+      store.remoteInputs[clean.peerEndpointId] = clean;
+    }
+    if (store.route === "dashboard" && store.mode === "host" && store.activeSessions.length > 0) {
+      applyRemoteInput(clean);
     }
   });
 
@@ -304,7 +331,8 @@ async function bootstrap() {
     store.friends = payload.friends;
     store.friendRequests = payload.friendRequests;
     store.networkReady = payload.networkReady;
-    store.activeSession = payload.activeSession || null;
+    store.activeSessions = payload.activeSessions || (payload.activeSession ? [payload.activeSession] : []);
+    store.activeSession = store.activeSessions[0] || null;
   } catch (err) {
     showToast(String(err), "error");
   }

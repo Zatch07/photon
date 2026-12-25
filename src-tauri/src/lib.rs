@@ -63,9 +63,9 @@ pub fn run() {
             let presence_arc = Arc::clone(&state.presence);
             let mode_arc = Arc::clone(&state.mode);
             let pending_arc = Arc::clone(&state.pending_sessions);
-            let active_arc = Arc::clone(&state.active_session);
+            let active_arc = Arc::clone(&state.active_sessions);
             let tunnel_arc = Arc::clone(&state.client_tunnel);
-            let host_conn_arc = Arc::clone(&state.host_tunnel_conn);
+            let host_conns_arc = Arc::clone(&state.host_tunnel_conns);
             let sidecars_arc = Arc::clone(&state.sidecars);
             app.manage(state);
 
@@ -84,7 +84,7 @@ pub fn run() {
                     pending_arc,
                     active_arc,
                     tunnel_arc,
-                    host_conn_arc,
+                    host_conns_arc,
                     sidecars_arc,
                     relay_override.clone(),
                 )

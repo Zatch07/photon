@@ -17,6 +17,7 @@ export function openSessionModal(prompt, onClose) {
       mouse: true,
       keyboard: true,
     };
+  const locked = Boolean(prompt.permissionsLocked);
   const st = store.settings?.streaming || {};
   const presetText = `${st.resolution?.height || 1080}p · ${st.fps || 60} FPS · ${Math.round((st.bitrateKbps || 20000) / 1000)} Mbps`;
 
@@ -29,27 +30,34 @@ export function openSessionModal(prompt, onClose) {
           <p class="page-subtitle">
             <strong>${escapeHtml(prompt.peerUsername)}</strong> wants to connect to this PC.
           </p>
-          <span class="badge mono" style="margin-top: 6px;">${escapeHtml(presetText)}</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;">
+            <span class="badge mono">${escapeHtml(presetText)}</span>
+            ${locked ? `<span class="badge badge-accent">Shared with active session</span>` : ""}
+          </div>
         </div>
       </div>
 
       <div class="list">
         <label class="checkbox-row">
-          <input id="perm-gamepad" type="checkbox" ${perms.gamepad ? "checked" : ""} />
+          <input id="perm-gamepad" type="checkbox" ${perms.gamepad ? "checked" : ""} ${locked ? "disabled" : ""} />
           <span>Allow Gamepad input</span>
         </label>
         <label class="checkbox-row">
-          <input id="perm-mouse" type="checkbox" ${perms.mouse ? "checked" : ""} />
+          <input id="perm-mouse" type="checkbox" ${perms.mouse ? "checked" : ""} ${locked ? "disabled" : ""} />
           <span>Allow Mouse input</span>
         </label>
         <label class="checkbox-row">
-          <input id="perm-keyboard" type="checkbox" ${perms.keyboard ? "checked" : ""} />
+          <input id="perm-keyboard" type="checkbox" ${perms.keyboard ? "checked" : ""} ${locked ? "disabled" : ""} />
           <span>Allow Keyboard input</span>
         </label>
-        <label class="checkbox-row" style="border-style: dashed;">
-          <input id="perm-remember" type="checkbox" />
-          <span>Remember these permissions for ${escapeHtml(prompt.peerUsername)}</span>
-        </label>
+        ${
+          locked
+            ? `<div class="list-item-sub" style="padding: 2px 4px;">Permissions are shared with your current co-op session so Sunshine won't restart or disconnect anyone.</div>`
+            : `<label class="checkbox-row" style="border-style: dashed;">
+                 <input id="perm-remember" type="checkbox" />
+                 <span>Remember these permissions for ${escapeHtml(prompt.peerUsername)}</span>
+               </label>`
+        }
       </div>
 
       <div class="modal-actions">

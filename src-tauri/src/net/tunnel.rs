@@ -27,10 +27,11 @@ use tokio::task::AbortHandle;
 use crate::error::{AppError, AppResult};
 use crate::models::{ChatMessagePayload, ConnectionTelemetry, InputActivityPayload};
 use crate::net::TUNNEL_ALPN;
-use crate::state::ActiveSession;
+use crate::state::{emit_sessions_state, sessions_snapshot, ActiveSession};
 use crate::storage::Storage;
 
 pub const EVENT_SESSION_STATE: &str = "photon://session-state";
+pub const EVENT_SESSIONS_STATE: &str = "photon://sessions-state";
 pub const EVENT_REMOTE_INPUT: &str = "photon://remote-input";
 pub const EVENT_TELEMETRY: &str = "photon://telemetry";
 pub const EVENT_CHAT_MESSAGE: &str = "photon://chat-message";
@@ -90,7 +91,7 @@ pub fn decode_udp_datagram(frame: &[u8]) -> Option<(u16, &[u8])> {
 }
 
 /// Encodes boolean-only input activity into a 3-byte QUIC datagram (`[0xFF, 0xFF, bits]`).
-pub fn encode_input_activity(activity: InputActivityPayload) -> Bytes {
+pub fn encode_input_activity(activity: &InputActivityPayload) -> Bytes {
     let mut bits = 0u8;
     if activity.mouse {
         bits |= INPUT_FLAG_MOUSE;
@@ -111,6 +112,7 @@ pub fn encode_input_activity(activity: InputActivityPayload) -> Bytes {
 pub fn decode_input_activity(payload: &[u8]) -> Option<InputActivityPayload> {
     let &bits = payload.first()?;
     Some(InputActivityPayload {
+        peer_endpoint_id: None,
         mouse: (bits & INPUT_FLAG_MOUSE) != 0,
         keyboard: (bits & INPUT_FLAG_KEYBOARD) != 0,
         gamepad: (bits & INPUT_FLAG_GAMEPAD) != 0,
@@ -174,7 +176,11 @@ pub fn make_chat_payload(sender: String, text: String, from_self: bool) -> ChatM
 }
 
 /// Samples live `iroh` path type (`direct` / `relay`), RTT, and throughput every second.
-fn spawn_telemetry_reporter(app: AppHandle, connection: Connection) -> AbortHandle {
+fn spawn_telemetry_reporter(
+    app: AppHandle,
+    connection: Connection,
+    peer_endpoint_id: String,
+) -> AbortHandle {
     tokio::spawn(async move {
         let mut prev_tx = connection.stats().udp_tx.bytes;
         let mut prev_rx = connection.stats().udp_rx.bytes;
@@ -221,6 +227,7 @@ fn spawn_telemetry_reporter(app: AppHandle, connection: Connection) -> AbortHand
             let _ = app.emit(
                 EVENT_TELEMETRY,
                 ConnectionTelemetry {
+                    peer_endpoint_id: Some(peer_endpoint_id.clone()),
                     connected: true,
                     path_kind,
                     rtt_ms,
@@ -234,10 +241,11 @@ fn spawn_telemetry_reporter(app: AppHandle, connection: Connection) -> AbortHand
     .abort_handle()
 }
 
-fn emit_disconnected_telemetry(app: &AppHandle) {
+fn emit_disconnected_telemetry(app: &AppHandle, peer_endpoint_id: Option<String>) {
     let _ = app.emit(
         EVENT_TELEMETRY,
         ConnectionTelemetry {
+            peer_endpoint_id,
             connected: false,
             path_kind: "unknown".to_owned(),
             rtt_ms: None,
@@ -252,6 +260,7 @@ fn emit_disconnected_telemetry(app: &AppHandle) {
 /// Dropping or calling `stop()` aborts all local listeners and closes the QUIC connection.
 pub struct TunnelHandle {
     connection: Connection,
+    peer_endpoint_id: String,
     tasks: Vec<AbortHandle>,
     input_stop: Arc<AtomicBool>,
     app: AppHandle,
@@ -267,7 +276,7 @@ impl std::fmt::Debug for TunnelHandle {
 
 impl TunnelHandle {
     /// Sends a single boolean-only input activity update over the active QUIC tunnel.
-    pub fn send_input_activity(&self, activity: InputActivityPayload) {
+    pub fn send_input_activity(&self, activity: &InputActivityPayload) {
         let frame = encode_input_activity(activity);
         if let Err(err) = self.connection.send_datagram(frame) {
             tracing::trace!(%err, "Input activity datagram skipped");
@@ -284,7 +293,7 @@ impl TunnelHandle {
         for task in &self.tasks {
             task.abort();
         }
-        emit_disconnected_telemetry(&self.app);
+        emit_disconnected_telemetry(&self.app, Some(self.peer_endpoint_id.clone()));
         self.connection.close(0u32.into(), b"session-ended");
     }
 }
@@ -296,13 +305,13 @@ impl Drop for TunnelHandle {
 }
 
 /// Host-side `/stream-app/tunnel/1` protocol handler registered on `iroh::protocol::Router`.
-/// Only accepts connections from the saved friend authorized by the current `ActiveSession`.
+/// Accepts concurrent connections from saved friends authorized in `active_sessions`.
 #[derive(Clone)]
 pub struct TunnelHandler {
     app: AppHandle,
     storage: Arc<Storage>,
-    active_session: Arc<RwLock<Option<ActiveSession>>>,
-    host_tunnel_conn: Arc<RwLock<Option<Connection>>>,
+    active_sessions: Arc<RwLock<HashMap<String, ActiveSession>>>,
+    host_tunnel_conns: Arc<RwLock<HashMap<String, Connection>>>,
 }
 
 impl std::fmt::Debug for TunnelHandler {
@@ -315,14 +324,14 @@ impl TunnelHandler {
     pub fn new(
         app: AppHandle,
         storage: Arc<Storage>,
-        active_session: Arc<RwLock<Option<ActiveSession>>>,
-        host_tunnel_conn: Arc<RwLock<Option<Connection>>>,
+        active_sessions: Arc<RwLock<HashMap<String, ActiveSession>>>,
+        host_tunnel_conns: Arc<RwLock<HashMap<String, Connection>>>,
     ) -> Self {
         Self {
             app,
             storage,
-            active_session,
-            host_tunnel_conn,
+            active_sessions,
+            host_tunnel_conns,
         }
     }
 }
@@ -331,18 +340,20 @@ impl ProtocolHandler for TunnelHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote_id = connection.remote_id().to_string();
 
-        // Strict whitelist + active accepted session check.
+        // Strict whitelist + active accepted session check (supports up to 4 friends concurrently).
         let is_friend = self.storage.is_friend(&remote_id).unwrap_or(false);
         let peer_username = {
-            let mut guard = self.active_session.write().await;
-            match guard.as_mut() {
-                Some(session) if is_friend && session.peer_endpoint_id == remote_id => {
-                    session.tunnel_active = true;
-                    let name = session.peer_username.clone();
-                    let _ = self.app.emit(EVENT_SESSION_STATE, Some(session.to_info()));
-                    Some(name)
-                }
-                _ => None,
+            let mut guard = self.active_sessions.write().await;
+            if !is_friend {
+                None
+            } else if let Some(session) = guard.get_mut(&remote_id) {
+                session.tunnel_active = true;
+                let name = session.peer_username.clone();
+                let snap = sessions_snapshot(&guard);
+                emit_sessions_state(&self.app, &snap);
+                Some(name)
+            } else {
+                None
             }
         };
 
@@ -352,13 +363,20 @@ impl ProtocolHandler for TunnelHandler {
             return Ok(());
         };
 
-        *self.host_tunnel_conn.write().await = Some(connection.clone());
-        tracing::info!(peer = %remote_id, "Accepted P2P tunnel connection");
+        self.host_tunnel_conns
+            .write()
+            .await
+            .insert(remote_id.clone(), connection.clone());
+        tracing::info!(peer = %remote_id, user = %peer_username, "Accepted P2P tunnel connection");
 
         // Bind ephemeral localhost UDP sockets for returning Sunshine packets per port.
         let mut udp_sockets: HashMap<u16, Arc<UdpSocket>> = HashMap::new();
         let mut tasks: Vec<AbortHandle> = Vec::new();
-        tasks.push(spawn_telemetry_reporter(self.app.clone(), connection.clone()));
+        tasks.push(spawn_telemetry_reporter(
+            self.app.clone(),
+            connection.clone(),
+            remote_id.clone(),
+        ));
 
         for &port in SUNSHINE_UDP_PORTS {
             let sock = match UdpSocket::bind("127.0.0.1:0").await {
@@ -418,13 +436,15 @@ impl ProtocolHandler for TunnelHandler {
         let udp_map_rx = Arc::clone(&udp_map);
         let app_input = self.app.clone();
         let chat_sender = peer_username.clone();
+        let input_peer_id = remote_id.clone();
         let dgram_join = tokio::spawn(async move {
             loop {
                 match conn_dgram.read_datagram().await {
                     Ok(frame) => {
                         if let Some((port, payload)) = decode_udp_datagram(&frame) {
                             if port == INPUT_ACTIVITY_PORT {
-                                if let Some(activity) = decode_input_activity(payload) {
+                                if let Some(mut activity) = decode_input_activity(payload) {
+                                    activity.peer_endpoint_id = Some(input_peer_id.clone());
                                     let _ = app_input.emit(EVENT_REMOTE_INPUT, activity);
                                 }
                                 continue;
@@ -495,18 +515,23 @@ impl ProtocolHandler for TunnelHandler {
             task.abort();
         }
 
-        // Clear stored host connection, glowing remote input tiles, and telemetry.
-        *self.host_tunnel_conn.write().await = None;
-        let _ = self.app.emit(EVENT_REMOTE_INPUT, InputActivityPayload::default());
-        emit_disconnected_telemetry(&self.app);
+        // Clear ONLY this peer's stored connection, remote input tiles, and telemetry.
+        self.host_tunnel_conns.write().await.remove(&remote_id);
+        let _ = self.app.emit(
+            EVENT_REMOTE_INPUT,
+            InputActivityPayload {
+                peer_endpoint_id: Some(remote_id.clone()),
+                ..InputActivityPayload::default()
+            },
+        );
+        emit_disconnected_telemetry(&self.app, Some(remote_id.clone()));
 
-        // Update session tunnel_active flag if this peer is still the active session.
-        let mut guard = self.active_session.write().await;
-        if let Some(session) = guard.as_mut() {
-            if session.peer_endpoint_id == remote_id {
-                session.tunnel_active = false;
-                let _ = self.app.emit(EVENT_SESSION_STATE, Some(session.to_info()));
-            }
+        // Update session tunnel_active flag for this peer only.
+        let mut guard = self.active_sessions.write().await;
+        if let Some(session) = guard.get_mut(&remote_id) {
+            session.tunnel_active = false;
+            let snap = sessions_snapshot(&guard);
+            emit_sessions_state(&self.app, &snap);
         }
 
         Ok(())
@@ -799,7 +824,11 @@ pub async fn start_client_tunnel(
         }
     });
     tasks.push(rx_join.abort_handle());
-    tasks.push(spawn_telemetry_reporter(app.clone(), connection.clone()));
+    tasks.push(spawn_telemetry_reporter(
+        app.clone(),
+        connection.clone(),
+        host_endpoint_id.to_owned(),
+    ));
 
     let input_stop = spawn_input_activity_reporter(connection.clone());
 
@@ -807,6 +836,7 @@ pub async fn start_client_tunnel(
 
     Ok(TunnelHandle {
         connection,
+        peer_endpoint_id: host_endpoint_id.to_owned(),
         tasks,
         input_stop,
         app,
@@ -835,7 +865,8 @@ fn spawn_input_activity_reporter(connection: Connection) -> Arc<AtomicBool> {
                 let connected = has_linux_gamepad_device();
                 if last_connected != Some(connected) {
                     last_connected = Some(connected);
-                    let frame = encode_input_activity(InputActivityPayload {
+                    let frame = encode_input_activity(&InputActivityPayload {
+                        peer_endpoint_id: None,
                         mouse: false,
                         keyboard: false,
                         gamepad: false,
@@ -946,6 +977,7 @@ fn run_windows_input_poller(connection: Connection, stop: Arc<AtomicBool>) {
         }
 
         let current = InputActivityPayload {
+            peer_endpoint_id: None,
             mouse: cursor_moved || mouse_btn,
             keyboard: keyboard_active,
             gamepad: gamepad_active,
@@ -956,7 +988,7 @@ fn run_windows_input_poller(connection: Connection, stop: Arc<AtomicBool>) {
         let heartbeat_due = any_active && last_sent_at.elapsed() >= HEARTBEAT_INTERVAL;
 
         if changed || heartbeat_due {
-            let frame = encode_input_activity(current);
+            let frame = encode_input_activity(&current);
             if connection.send_datagram(frame).is_err() {
                 break;
             }
@@ -1003,12 +1035,14 @@ mod tests {
         let cases = [
             InputActivityPayload::default(),
             InputActivityPayload {
+                peer_endpoint_id: None,
                 mouse: true,
                 keyboard: false,
                 gamepad: true,
                 gamepad_connected: true,
             },
             InputActivityPayload {
+                peer_endpoint_id: None,
                 mouse: true,
                 keyboard: true,
                 gamepad: true,
@@ -1017,7 +1051,7 @@ mod tests {
         ];
 
         for expected in cases {
-            let frame = encode_input_activity(expected);
+            let frame = encode_input_activity(&expected);
             assert_eq!(frame.len(), 3);
             let (port, payload) = decode_udp_datagram(&frame).expect("valid datagram header");
             assert_eq!(port, INPUT_ACTIVITY_PORT);

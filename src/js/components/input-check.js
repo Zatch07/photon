@@ -25,27 +25,67 @@ let remoteHandler = null;
 /**
  * Returns the HTML markup for the compact Input Check strip rendered on the Dashboard.
  */
-export function inputCheckMarkup({ mode = "client", session = null } = {}) {
-  const showingRemote = mode === "host" && Boolean(session);
-  const peer = showingRemote ? escapeHtml(session.peerUsername || "Client") : "";
+export function inputCheckMarkup({ mode = "client", session = null, sessions = [] } = {}) {
+  const activeList = mode === "host" ? (sessions?.length ? sessions : session ? [session] : []) : [];
+  const showingMulti = mode === "host" && activeList.length > 1;
+  const showingRemote = mode === "host" && activeList.length >= 1;
+
+  if (showingMulti) {
+    const anyLive = activeList.some((s) => s.tunnelActive);
+    return `
+      <section class="card input-check-card is-remote" id="input-check-card">
+        <div class="input-check-header">
+          <div>
+            <h3 class="input-check-title">Input Check</h3>
+            <p class="input-check-sub">Live per-player input activity from ${activeList.length} connected friends over QUIC.</p>
+          </div>
+          <span class="badge ${anyLive ? "badge-accent" : ""} input-source-badge" id="input-source-badge">Co-op: ${activeList.length}/4</span>
+        </div>
+        <div class="multi-input-list">
+          ${activeList
+            .map((s) => {
+              const pid = escapeHtml(s.peerEndpointId);
+              const name = escapeHtml(s.peerUsername || "Friend");
+              const mOff = s.permissions?.mouse === false;
+              const kOff = s.permissions?.keyboard === false;
+              const gOff = s.permissions?.gamepad === false;
+              return `
+                <div class="multi-input-row" data-peer-id="${pid}">
+                  <span class="multi-input-name">${name}</span>
+                  <div class="multi-input-pills">
+                    <span class="input-mini-pill ${mOff ? "is-perm-off" : ""}" data-kind="mouse">${MOUSE_ICON}<span>Mouse</span></span>
+                    <span class="input-mini-pill ${kOff ? "is-perm-off" : ""}" data-kind="keyboard">${KEYBOARD_ICON}<span>Keys</span></span>
+                    <span class="input-mini-pill ${gOff ? "is-perm-off" : ""}" data-kind="gamepad">${GAMEPAD_ICON}<span>Pad</span></span>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </section>
+    `;
+  }
+
+  const single = showingRemote ? activeList[0] : session;
+  const peer = showingRemote ? escapeHtml(single.peerUsername || "Client") : "";
   const badgeText = showingRemote
-    ? session.tunnelActive
+    ? single.tunnelActive
       ? `Client: ${peer}`
       : `Waiting: ${peer}`
     : session && mode === "client" && session.tunnelActive
       ? "Local → Host"
       : "Local";
-  const badgeClass = showingRemote && session.tunnelActive ? "badge badge-accent" : "badge";
+  const badgeClass = showingRemote && single.tunnelActive ? "badge badge-accent" : "badge";
   const subtitle = showingRemote
-    ? session.tunnelActive
+    ? single.tunnelActive
       ? `Live input activity from ${peer} over QUIC (booleans only — no keys logged).`
       : `Waiting for ${peer}'s QUIC tunnel before showing live client input.`
     : "Move your mouse, press a key, or use a controller — icons glow on live input.";
 
-  const mouseIdle = showingRemote && session.permissions?.mouse === false ? "Blocked" : "Idle";
-  const keyIdle = showingRemote && session.permissions?.keyboard === false ? "Blocked" : "Idle";
+  const mouseIdle = showingRemote && single.permissions?.mouse === false ? "Blocked" : "Idle";
+  const keyIdle = showingRemote && single.permissions?.keyboard === false ? "Blocked" : "Idle";
   const padIdle =
-    showingRemote && session.permissions?.gamepad === false ? "Blocked" : "None detected";
+    showingRemote && single.permissions?.gamepad === false ? "Blocked" : "None detected";
 
   return `
     <section class="card input-check-card ${showingRemote ? "is-remote" : ""}" id="input-check-card">
@@ -107,11 +147,20 @@ export function unmountInputCheck() {
 }
 
 /**
- * Attaches either Remote Client telemetry (when hosting an active session) or
+ * Attaches either Remote Client telemetry (when hosting 1–4 friends) or
  * local Mouse, Keyboard, and HTML5 Gamepad listeners to the Dashboard strip.
  */
-export function mountInputCheck(root, { mode = "client", session = null, remoteInput = null } = {}) {
+export function mountInputCheck(
+  root,
+  { mode = "client", session = null, sessions = [], remoteInput = null, remoteInputs = {} } = {}
+) {
   unmountInputCheck();
+
+  const activeList = mode === "host" ? (sessions?.length ? sessions : session ? [session] : []) : [];
+  if (mode === "host" && activeList.length > 1) {
+    mountMultiRemoteHostView(root, activeList, remoteInputs);
+    return;
+  }
 
   const mouseTile = root.querySelector("#input-tile-mouse");
   const mouseState = root.querySelector("#input-state-mouse");
@@ -122,7 +171,8 @@ export function mountInputCheck(root, { mode = "client", session = null, remoteI
 
   if (!mouseTile || !keyTile || !padTile) return;
 
-  if (mode === "host" && session) {
+  if (mode === "host" && activeList.length === 1) {
+    const single = activeList[0];
     mountRemoteHostView({
       mouseTile,
       mouseState,
@@ -130,8 +180,8 @@ export function mountInputCheck(root, { mode = "client", session = null, remoteI
       keyState,
       padTile,
       padState,
-      permissions: session.permissions || { mouse: true, keyboard: true, gamepad: true },
-      initial: remoteInput,
+      permissions: single.permissions || { mouse: true, keyboard: true, gamepad: true },
+      initial: remoteInputs[single.peerEndpointId] || remoteInput,
     });
     return;
   }
@@ -145,6 +195,66 @@ export function mountInputCheck(root, { mode = "client", session = null, remoteI
     padState,
     forwardToHost: mode === "client" && Boolean(session?.tunnelActive),
   });
+}
+
+function mountMultiRemoteHostView(root, sessions, remoteInputs) {
+  const timers = new Map();
+  const permsByPeer = new Map(
+    sessions.map((s) => [s.peerEndpointId, s.permissions || { mouse: true, keyboard: true, gamepad: true }])
+  );
+
+  const applyPeer = (peerId, data) => {
+    const row = Array.from(root.querySelectorAll(".multi-input-row")).find(
+      (el) => el.getAttribute("data-peer-id") === peerId
+    );
+    if (!row) return;
+    const perms = permsByPeer.get(peerId) || { mouse: true, keyboard: true, gamepad: true };
+
+    for (const kind of ["mouse", "keyboard", "gamepad"]) {
+      const pill = row.querySelector(`.input-mini-pill[data-kind="${kind}"]`);
+      if (!pill) continue;
+      const timerKey = `${peerId}:${kind}`;
+      if (timers.has(timerKey)) {
+        window.clearTimeout(timers.get(timerKey));
+        timers.delete(timerKey);
+      }
+      const allowed = perms[kind] !== false;
+      const active = Boolean(data?.[kind]);
+      pill.classList.toggle("is-perm-off", !allowed);
+      if (kind === "gamepad") {
+        pill.classList.toggle("is-connected", Boolean(data?.gamepadConnected));
+      }
+      if (active) {
+        pill.classList.toggle("is-active", allowed);
+        pill.classList.toggle("is-blocked", !allowed);
+        timers.set(
+          timerKey,
+          window.setTimeout(() => {
+            pill.classList.remove("is-active", "is-blocked");
+            timers.delete(timerKey);
+          }, REMOTE_GLOW_HOLD_MS)
+        );
+      } else {
+        pill.classList.remove("is-active", "is-blocked");
+      }
+    }
+  };
+
+  remoteHandler = (payload) => {
+    const pid = payload?.peerEndpointId;
+    if (pid) applyPeer(pid, payload);
+  };
+
+  for (const s of sessions) {
+    if (remoteInputs[s.peerEndpointId]) {
+      applyPeer(s.peerEndpointId, remoteInputs[s.peerEndpointId]);
+    }
+  }
+
+  cleanupActive = () => {
+    for (const id of timers.values()) window.clearTimeout(id);
+    timers.clear();
+  };
 }
 
 function mountRemoteHostView({

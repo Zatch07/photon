@@ -1672,6 +1672,96 @@ select,
   font-size: 12px;
 }
 
+/* Multi-Connect (up to 4 co-op players) */
+.sessions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.sessions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.multi-input-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.multi-input-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--bg-interactive);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.multi-input-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.multi-input-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.input-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  transition: color 140ms ease, border-color 140ms ease, box-shadow 160ms ease, background-color 140ms ease;
+}
+
+.input-mini-pill svg {
+  width: 13px;
+  height: 13px;
+}
+
+.input-mini-pill.is-connected:not(.is-active) {
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--text-secondary);
+}
+
+.input-mini-pill.is-perm-off:not(.is-blocked) {
+  opacity: 0.5;
+}
+
+.input-mini-pill.is-active {
+  color: var(--mode-accent);
+  border-color: var(--mode-border);
+  background: var(--mode-glow);
+  box-shadow: 0 0 12px var(--mode-glow);
+}
+
+.input-mini-pill.is-blocked {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+}
+
 .input-check-title {
   font-size: 13px;
   font-weight: 650;

@@ -8,7 +8,7 @@ use crate::audio;
 use crate::error::{AppError, AppResult};
 use crate::logging::{LogStore, LogsSnapshot};
 use crate::models::{
-    ActiveSessionInfo, AppMode, AppSettings, AudioAppStream, BootstrapPayload, ChatMessagePayload,
+    AppMode, AppSettings, AudioAppStream, BootstrapPayload, ChatMessagePayload,
     DependencyStatus, Friend, FriendRequestRecord, IdentityInfo, InputActivityPayload,
     InputPermissions, NetworkStatusPayload, PresenceStatus, SendFriendRequestResult,
     SessionRequestOutcome, UpdateCheckResult, UpdateInstallResult,
@@ -19,10 +19,10 @@ use crate::net::protocol::SessionResponse;
 use crate::net::start_network;
 use crate::net::tunnel::{
     detect_external_sunshine_conflict, make_chat_payload, preflight_client_ports,
-    send_chat_on_connection, start_client_tunnel, stop_external_sunshine, EVENT_SESSION_STATE,
+    send_chat_on_connection, start_client_tunnel, stop_external_sunshine,
 };
 use crate::sidecar::deps;
-use crate::state::{ActiveSession, AppState};
+use crate::state::{emit_sessions_state, sessions_snapshot, ActiveSession, AppState};
 use crate::updater;
 
 /// Loads the initial dashboard snapshot with live friend presence and session state overlaid.
@@ -37,7 +37,8 @@ pub async fn get_bootstrap(state: State<'_, AppState>) -> AppResult<BootstrapPay
     let friend_requests = state.storage.list_friend_requests()?;
     let mode = *state.mode.read().await;
     let network_ready = state.network.read().await.is_some();
-    let active_session = state.active_session.read().await.as_ref().map(|s| s.to_info());
+    let active_sessions = sessions_snapshot(&*state.active_sessions.read().await);
+    let active_session = active_sessions.first().cloned();
 
     Ok(BootstrapPayload {
         identity,
@@ -47,6 +48,7 @@ pub async fn get_bootstrap(state: State<'_, AppState>) -> AppResult<BootstrapPay
         friend_requests,
         network_ready,
         active_session,
+        active_sessions,
     })
 }
 
@@ -81,9 +83,9 @@ pub async fn set_mode(state: State<'_, AppState>, mode: AppMode) -> AppResult<Ap
     if mode == current {
         return Ok(current);
     }
-    if state.active_session.read().await.is_some() {
+    if !state.active_sessions.read().await.is_empty() {
         return Err(AppError::Conflict(
-            "Disconnect the current session before switching between Host and Client mode.".into(),
+            "Disconnect all active sessions before switching between Host and Client mode.".into(),
         ));
     }
     state.storage.set_default_mode(mode)?;
@@ -352,9 +354,9 @@ pub async fn update_settings(
             Arc::clone(&state.presence),
             Arc::clone(&state.mode),
             Arc::clone(&state.pending_sessions),
-            Arc::clone(&state.active_session),
+            Arc::clone(&state.active_sessions),
             Arc::clone(&state.client_tunnel),
-            Arc::clone(&state.host_tunnel_conn),
+            Arc::clone(&state.host_tunnel_conns),
             Arc::clone(&state.sidecars),
             updated.custom_relay_url.clone(),
         )
@@ -401,7 +403,7 @@ pub async fn send_session_request(
         ));
     }
 
-    if state.active_session.read().await.is_some() {
+    if !state.active_sessions.read().await.is_empty() {
         return Err(AppError::Conflict(
             "Disconnect the current session before starting a new one".into(),
         ));
@@ -499,15 +501,19 @@ pub async fn send_session_request(
 
             let session = ActiveSession {
                 session_id: resp_id,
-                peer_endpoint_id: endpoint_id,
+                peer_endpoint_id: endpoint_id.clone(),
                 peer_username,
                 role: my_mode,
                 permissions,
                 tunnel_active: true,
             };
             let info = session.to_info();
-            *state.active_session.write().await = Some(session);
-            let _ = app.emit(EVENT_SESSION_STATE, Some(info.clone()));
+            let snap = {
+                let mut guard = state.active_sessions.write().await;
+                guard.insert(endpoint_id, session);
+                sessions_snapshot(&guard)
+            };
+            emit_sessions_state(&app, &snap);
 
             Ok(SessionRequestOutcome {
                 accepted: true,
@@ -554,15 +560,26 @@ pub async fn respond_session_request(
             ));
         }
 
+        // When already hosting Friend 1+, reuse shared permissions and keep Sunshine alive
+        // so accepting Friend 2..4 never restarts the stream or kicks anyone out.
+        let (already_hosting, effective_perms) = {
+            let guard = state.active_sessions.read().await;
+            match guard.values().next() {
+                Some(first) => (true, first.permissions),
+                None => (false, permissions),
+            }
+        };
+
         let settings = state.storage.get_settings()?;
         let pairing_pin = match state
             .sidecars
             .start_sunshine_host(
                 &app,
-                permissions,
+                effective_perms,
                 &settings.streaming,
                 &settings.excluded_audio_apps,
                 peer_name,
+                already_hosting,
             )
             .await
         {
@@ -581,7 +598,7 @@ pub async fn respond_session_request(
 
         SessionResponse::Accepted {
             session_id: session_id.clone(),
-            permissions,
+            permissions: effective_perms,
             pairing_pin,
         }
     } else {
@@ -608,7 +625,7 @@ pub async fn report_client_input(
     activity: InputActivityPayload,
 ) -> AppResult<()> {
     if let Some(tunnel) = state.client_tunnel.read().await.as_ref() {
-        tunnel.send_input_activity(activity);
+        tunnel.send_input_activity(&activity);
     }
     Ok(())
 }
@@ -631,9 +648,22 @@ pub async fn send_chat_message(
         return Ok(make_chat_payload(my_name, trimmed, true));
     }
 
-    if let Some(conn) = state.host_tunnel_conn.read().await.as_ref() {
-        send_chat_on_connection(conn, &trimmed)?;
-        return Ok(make_chat_payload(my_name, trimmed, true));
+    let conns: Vec<_> = state.host_tunnel_conns.read().await.values().cloned().collect();
+    if !conns.is_empty() {
+        let mut sent_any = false;
+        let mut last_err = None;
+        for conn in &conns {
+            match send_chat_on_connection(conn, &trimmed) {
+                Ok(()) => sent_any = true,
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if sent_any {
+            return Ok(make_chat_payload(my_name, trimmed, true));
+        }
+        if let Some(err) = last_err {
+            return Err(err);
+        }
     }
 
     Err(AppError::Conflict(
@@ -641,25 +671,64 @@ pub async fn send_chat_message(
     ))
 }
 
-/// Disconnects the active session, tears down the QUIC tunnel, and notifies the peer.
+/// Disconnects a specific peer (when `peer_endpoint_id` is supplied) or ALL active sessions.
+/// Sunshine stops only when the last connected guest disconnects.
 #[tauri::command]
-pub async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
-    let active = state.active_session.write().await.take();
+pub async fn stop_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    peer_endpoint_id: Option<String>,
+) -> AppResult<()> {
+    let ep_opt = state.network.read().await.as_ref().map(|h| h.endpoint.clone());
+
+    if let Some(target_id) = peer_endpoint_id.filter(|s| !s.trim().is_empty()) {
+        let (removed, remaining_snap, empty) = {
+            let mut guard = state.active_sessions.write().await;
+            let removed = guard.remove(&target_id);
+            (removed, sessions_snapshot(&guard), guard.is_empty())
+        };
+        if let Some(conn) = state.host_tunnel_conns.write().await.remove(&target_id) {
+            conn.close(0u32.into(), b"session-ended");
+        }
+        if let Some(session) = removed {
+            if session.role == crate::models::AppMode::Client {
+                if let Some(tunnel) = state.client_tunnel.write().await.take() {
+                    tunnel.stop();
+                }
+            }
+            if let Some(ep) = ep_opt {
+                let _ = control::send_session_end(&ep, &session.peer_endpoint_id, &session.session_id).await;
+            }
+        }
+        if empty {
+            state.sidecars.stop_all();
+        }
+        emit_sessions_state(&app, &remaining_snap);
+        return Ok(());
+    }
+
+    // Disconnect ALL active sessions.
+    let drained: Vec<ActiveSession> = {
+        let mut guard = state.active_sessions.write().await;
+        guard.drain().map(|(_, s)| s).collect()
+    };
 
     if let Some(tunnel) = state.client_tunnel.write().await.take() {
         tunnel.stop();
     }
-    *state.host_tunnel_conn.write().await = None;
+    for (_, conn) in state.host_tunnel_conns.write().await.drain() {
+        conn.close(0u32.into(), b"session-ended");
+    }
     state.sidecars.stop_all();
 
-    if let Some(session) = active {
-        if let Some(ep) = state.network.read().await.as_ref().map(|h| h.endpoint.clone()) {
+    if let Some(ep) = ep_opt {
+        for session in drained {
             let _ = control::send_session_end(&ep, &session.peer_endpoint_id, &session.session_id)
                 .await;
         }
     }
 
-    let _ = app.emit(EVENT_SESSION_STATE, Option::<ActiveSessionInfo>::None);
+    emit_sessions_state(&app, &[]);
     Ok(())
 }
 
@@ -667,7 +736,7 @@ pub async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> AppResu
 /// Ignores Sunshine when managed by Photon itself.
 #[tauri::command]
 pub async fn check_port_conflict(state: State<'_, AppState>) -> AppResult<Option<String>> {
-    if state.active_session.read().await.is_some() || state.sidecars.is_sunshine_running() {
+    if !state.active_sessions.read().await.is_empty() || state.sidecars.is_sunshine_running() {
         return Ok(None);
     }
     Ok(detect_external_sunshine_conflict().await)
@@ -677,9 +746,9 @@ pub async fn check_port_conflict(state: State<'_, AppState>) -> AppResult<Option
 /// sets `SunshineService` startup to Manual so it stops auto-launching on reboot).
 #[tauri::command]
 pub async fn stop_conflicting_sunshine(state: State<'_, AppState>) -> AppResult<Option<String>> {
-    if state.active_session.read().await.is_some() {
+    if !state.active_sessions.read().await.is_empty() {
         return Err(AppError::Conflict(
-            "Disconnect the current session before stopping background streaming engines.".into(),
+            "Disconnect all active sessions before stopping background streaming engines.".into(),
         ));
     }
     state.sidecars.stop_sunshine();

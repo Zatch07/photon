@@ -8,11 +8,8 @@ use tauri::{
     AppHandle, Manager,
 };
 
-use crate::models::ActiveSessionInfo;
 use crate::net::control;
-use crate::net::tunnel::EVENT_SESSION_STATE;
-use crate::state::AppState;
-use tauri::Emitter;
+use crate::state::{emit_sessions_state, ActiveSession, AppState};
 
 const MENU_SHOW: &str = "tray_show";
 const MENU_DISCONNECT: &str = "tray_disconnect";
@@ -21,7 +18,7 @@ const MENU_QUIT: &str = "tray_quit";
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, MENU_SHOW, "Show Photon", true, None::<&str>)?;
     let disconnect_item =
-        MenuItem::with_id(app, MENU_DISCONNECT, "Disconnect Session", true, None::<&str>)?;
+        MenuItem::with_id(app, MENU_DISCONNECT, "Disconnect Sessions", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit Photon", true, None::<&str>)?;
 
@@ -37,16 +34,21 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Some(state) = handle.try_state::<AppState>() {
-                        let active = state.active_session.write().await.take();
+                        let drained: Vec<ActiveSession> = {
+                            let mut guard = state.active_sessions.write().await;
+                            guard.drain().map(|(_, s)| s).collect()
+                        };
                         if let Some(tunnel) = state.client_tunnel.write().await.take() {
                             tunnel.stop();
                         }
-                        *state.host_tunnel_conn.write().await = None;
+                        for (_, conn) in state.host_tunnel_conns.write().await.drain() {
+                            conn.close(0u32.into(), b"session-ended");
+                        }
                         state.sidecars.stop_all();
-                        if let Some(session) = active {
-                            if let Some(ep) =
-                                state.network.read().await.as_ref().map(|h| h.endpoint.clone())
-                            {
+                        if let Some(ep) =
+                            state.network.read().await.as_ref().map(|h| h.endpoint.clone())
+                        {
+                            for session in drained {
                                 let _ = control::send_session_end(
                                     &ep,
                                     &session.peer_endpoint_id,
@@ -55,7 +57,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                                 .await;
                             }
                         }
-                        let _ = handle.emit(EVENT_SESSION_STATE, Option::<ActiveSessionInfo>::None);
+                        emit_sessions_state(&handle, &[]);
                     }
                 });
             }
