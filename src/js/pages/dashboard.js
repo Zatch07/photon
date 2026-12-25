@@ -17,6 +17,23 @@ export function renderDashboard(root, { navigate, rerender }) {
   const session = store.activeSession;
   const onlineCount = store.friends.filter((f) => f.status === "online").length;
 
+  const conflictBanner =
+    !session && store.portConflict
+      ? `
+        <section class="card conflict-banner" role="alert">
+          <div class="conflict-banner-body">
+            <div class="conflict-banner-title">Background Sunshine Conflict Detected</div>
+            <p class="conflict-banner-desc">${escapeHtml(store.portConflict)}</p>
+          </div>
+          <div class="conflict-banner-actions">
+            <button id="stop-conflict-btn" class="btn btn-danger btn-sm" type="button">
+              Stop Background Sunshine
+            </button>
+          </div>
+        </section>
+      `
+      : "";
+
   const activeSessionBanner = session
     ? `
       <section class="card session-banner">
@@ -175,6 +192,7 @@ export function renderDashboard(root, { navigate, rerender }) {
       </div>
     </section>
 
+    ${conflictBanner}
     ${activeSessionBanner}
     ${friendsMarkup}
   `;
@@ -185,6 +203,25 @@ export function renderDashboard(root, { navigate, rerender }) {
 
   root.querySelector("#empty-copy-btn")?.addEventListener("click", () => {
     copyFriendCode();
+  });
+
+  root.querySelector("#stop-conflict-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Stopping…";
+    try {
+      store.portConflict = await api.stopConflictingSunshine();
+      if (!store.portConflict) {
+        showToast("Background Sunshine stopped. Ports are now ready for Photon.", "success");
+      } else {
+        showToast(store.portConflict, "error");
+      }
+      rerender();
+    } catch (err) {
+      showToast(String(err), "error");
+      btn.disabled = false;
+      btn.textContent = "Stop Background Sunshine";
+    }
   });
 
   root.querySelector("#disconnect-session-btn")?.addEventListener("click", async (e) => {
@@ -233,6 +270,11 @@ export function renderDashboard(root, { navigate, rerender }) {
         }
       } catch (err) {
         showToast(String(err), "error");
+        try {
+          store.portConflict = await api.checkPortConflict();
+        } catch {
+          // Ignore secondary check failure.
+        }
       } finally {
         rerender();
       }

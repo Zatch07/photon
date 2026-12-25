@@ -126,6 +126,8 @@ pub fn run() {
             commands::stop_session,
             commands::get_dependency_status,
             commands::install_dependencies,
+            commands::check_port_conflict,
+            commands::stop_conflicting_sunshine,
             commands::check_for_updates,
             commands::install_update,
             commands::get_logs,

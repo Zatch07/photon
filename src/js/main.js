@@ -30,6 +30,12 @@ function updateTopbar() {
   }
 
   modeToggle?.setAttribute("data-active", store.mode);
+  modeToggle?.classList.toggle("is-locked", Boolean(store.activeSession));
+  if (modeToggle) {
+    modeToggle.title = store.activeSession
+      ? "Disconnect the active session before switching mode"
+      : "";
+  }
   clientBtn?.classList.toggle("active", store.mode === "client");
   hostBtn?.classList.toggle("active", store.mode === "host");
   document.body.dataset.mode = store.mode;
@@ -114,6 +120,13 @@ function bindGlobalControls() {
     btn.addEventListener("click", async () => {
       const nextMode = btn.getAttribute("data-mode");
       if (nextMode === store.mode) return;
+      if (store.activeSession) {
+        showToast(
+          "Disconnect the current session before switching between Host and Client mode.",
+          "error"
+        );
+        return;
+      }
       try {
         store.mode = await api.setMode(nextMode);
         updateTopbar();
@@ -200,6 +213,7 @@ async function subscribeBackendEvents() {
 
   await listenEvent("photon://session-state", (session) => {
     store.activeSession = session || null;
+    updateTopbar();
     if (store.route === "dashboard") {
       renderCurrentPage(false);
     }
@@ -251,6 +265,16 @@ async function bootstrap() {
     }
   } catch {
     // Non-fatal; user can still check from Settings.
+  }
+
+  // Check once on startup if standalone SunshineService is blocking Photon's ports.
+  try {
+    store.portConflict = await api.checkPortConflict();
+    if (store.portConflict && store.route === "dashboard") {
+      renderCurrentPage(false);
+    }
+  } catch {
+    // Non-fatal.
   }
 
   // Silently check GitHub Releases for updates once on startup.

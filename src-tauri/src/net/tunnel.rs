@@ -345,6 +345,66 @@ pub fn is_sunshine_service_running() -> bool {
     false
 }
 
+/// Checks whether a standalone Sunshine service or external process is currently
+/// occupying Photon's loopback ports (`47984` / `47989`). Returns a human-readable
+/// description if conflicted, or `None` when ports are ready.
+pub async fn detect_external_sunshine_conflict() -> Option<String> {
+    if is_sunshine_service_running() {
+        return Some(
+            "Background SunshineService is running and holding streaming ports. Stop it (sets startup to Manual) so Photon can manage streaming cleanly."
+                .to_owned(),
+        );
+    }
+    if is_local_port_in_use(47989).await || is_local_port_in_use(47984).await {
+        return Some(
+            "Another Sunshine process is already using ports 47984/47989. Close it before starting a Photon session."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+/// Stops an external standalone Sunshine service/process so Photon starts from a clean base state.
+/// On Windows, triggers a single standard UAC prompt to stop `SunshineService` and set it to Manual.
+pub fn stop_external_sunshine() -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let elevated_cmd = "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','Stop-Service SunshineService -Force -ErrorAction SilentlyContinue; Set-Service SunshineService -StartupType Manual -ErrorAction SilentlyContinue; Stop-Process -Name sunshine -Force -ErrorAction SilentlyContinue'";
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", elevated_cmd])
+            .status()
+            .map_err(|e| AppError::Internal(format!("Failed to launch Windows elevation prompt: {e}")))?;
+        if !status.success() {
+            return Err(AppError::Internal(
+                "Could not stop SunshineService (UAC prompt cancelled or failed).".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "stop", "sunshine"])
+            .status();
+        let _ = std::process::Command::new("pkill")
+            .args(["-x", "sunshine"])
+            .status();
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("brew")
+            .args(["services", "stop", "sunshine"])
+            .status();
+        let _ = std::process::Command::new("pkill")
+            .args(["-x", "sunshine"])
+            .status();
+        Ok(())
+    }
+}
+
 /// Starts the Client-side `127.0.0.1` port forwarder connected to `host_endpoint_id`
 /// over `/stream-app/tunnel/1` so Moonlight can connect directly to `127.0.0.1`.
 pub async fn start_client_tunnel(

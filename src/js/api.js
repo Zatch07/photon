@@ -45,6 +45,8 @@ export const api = {
 
   getDependencyStatus: () => invoke("get_dependency_status"),
   installDependencies: () => invoke("install_dependencies"),
+  checkPortConflict: () => invoke("check_port_conflict"),
+  stopConflictingSunshine: () => invoke("stop_conflicting_sunshine"),
 
   checkForUpdates: () => invoke("check_for_updates"),
   installUpdate: (assetUrl, assetName) => invoke("install_update", { assetUrl, assetName }),

@@ -18,7 +18,8 @@ use crate::net::presence::sweep_presence;
 use crate::net::protocol::SessionResponse;
 use crate::net::start_network;
 use crate::net::tunnel::{
-    preflight_client_ports, start_client_tunnel, EVENT_SESSION_STATE,
+    detect_external_sunshine_conflict, preflight_client_ports, start_client_tunnel,
+    stop_external_sunshine, EVENT_SESSION_STATE,
 };
 use crate::sidecar::deps;
 use crate::state::{ActiveSession, AppState};
@@ -73,16 +74,23 @@ pub async fn get_network_status(state: State<'_, AppState>) -> AppResult<Network
 }
 
 /// Switches between Host and Client operating modes and persists the preference.
-/// Stops the opposite Photon-managed engine so leftover processes never block local ports.
+/// Blocked while a streaming session is active; stops the opposite Photon-managed engine otherwise.
 #[tauri::command]
 pub async fn set_mode(state: State<'_, AppState>, mode: AppMode) -> AppResult<AppMode> {
+    let current = *state.mode.read().await;
+    if mode == current {
+        return Ok(current);
+    }
+    if state.active_session.read().await.is_some() {
+        return Err(AppError::Conflict(
+            "Disconnect the current session before switching between Host and Client mode.".into(),
+        ));
+    }
     state.storage.set_default_mode(mode)?;
     *state.mode.write().await = mode;
-    if state.active_session.read().await.is_none() {
-        match mode {
-            AppMode::Client => state.sidecars.stop_sunshine(),
-            AppMode::Host => state.sidecars.stop_moonlight(),
-        }
+    match mode {
+        AppMode::Client => state.sidecars.stop_sunshine(),
+        AppMode::Host => state.sidecars.stop_moonlight(),
     }
     Ok(mode)
 }
@@ -536,6 +544,34 @@ pub async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> AppResu
 
     let _ = app.emit(EVENT_SESSION_STATE, Option::<ActiveSessionInfo>::None);
     Ok(())
+}
+
+/// Checks whether an external Sunshine service/process is blocking Photon's ports.
+/// Ignores Sunshine when managed by Photon itself.
+#[tauri::command]
+pub async fn check_port_conflict(state: State<'_, AppState>) -> AppResult<Option<String>> {
+    if state.active_session.read().await.is_some() || state.sidecars.is_sunshine_running() {
+        return Ok(None);
+    }
+    Ok(detect_external_sunshine_conflict().await)
+}
+
+/// Stops an external background Sunshine service/process (single UAC prompt on Windows;
+/// sets `SunshineService` startup to Manual so it stops auto-launching on reboot).
+#[tauri::command]
+pub async fn stop_conflicting_sunshine(state: State<'_, AppState>) -> AppResult<Option<String>> {
+    if state.active_session.read().await.is_some() {
+        return Err(AppError::Conflict(
+            "Disconnect the current session before stopping background streaming engines.".into(),
+        ));
+    }
+    state.sidecars.stop_sunshine();
+    tokio::task::spawn_blocking(stop_external_sunshine)
+        .await
+        .map_err(|e| AppError::Internal(format!("Conflict cleanup task failed: {e}")))??;
+    // Give Windows a brief moment to release TCP sockets after stopping the service.
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    Ok(detect_external_sunshine_conflict().await)
 }
 
 /// Checks whether Sunshine and Moonlight are installed on this system.
