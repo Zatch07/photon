@@ -64,17 +64,22 @@ pub fn find_moonlight() -> Option<PathBuf> {
     locate_binary(names, extras)
 }
 
-/// Checks system installs (and optional Flatpak installs on Linux) and builds the
-/// right distro-specific installation command for missing engines.
+/// Checks system installs (and optional Flatpak installs on Linux) plus Host virtual gamepad
+/// support (Windows ViGEmBus, Linux `/dev/uinput`, macOS client-ready status), and builds the
+/// right distro-specific installation command for anything missing.
 pub fn check_dependencies() -> DependencyStatus {
     let sunshine = find_sunshine().or_else(|| find_flatpak("dev.lizardbyte.app.Sunshine"));
     let moonlight = find_moonlight().or_else(|| find_flatpak("com.moonlight_stream.Moonlight"));
+    let (gamepad_installed, gamepad_supported, gamepad_label, gamepad_detail) =
+        check_gamepad_support();
 
     let (platform_id, platform_label) = detect_platform();
+    let need_gamepad = gamepad_supported && !gamepad_installed;
     let install_command = build_install_command(
         &platform_id,
         sunshine.is_none(),
         moonlight.is_none(),
+        need_gamepad,
     );
     let auto_install_supported = !install_command.is_empty();
 
@@ -83,6 +88,10 @@ pub fn check_dependencies() -> DependencyStatus {
         sunshine_path: sunshine.map(|p| p.display().to_string()),
         moonlight_installed: moonlight.is_some(),
         moonlight_path: moonlight.map(|p| p.display().to_string()),
+        gamepad_installed,
+        gamepad_supported,
+        gamepad_label,
+        gamepad_detail,
         platform_id,
         platform_label,
         install_command,
@@ -90,10 +99,79 @@ pub fn check_dependencies() -> DependencyStatus {
     }
 }
 
+/// Checks whether Host-side virtual gamepad support is ready for the current OS.
+/// Returns `(installed, host_supported, label, detail)`.
+fn check_gamepad_support() -> (bool, bool, String, String) {
+    #[cfg(target_os = "windows")]
+    {
+        let installed = check_vigembus_windows();
+        let detail = if installed {
+            "ViGEmBus driver detected (Xbox 360 / DualShock 4 ready)".to_owned()
+        } else {
+            "ViGEmBus missing (install via winget for Host controller support)".to_owned()
+        };
+        (
+            installed,
+            true,
+            "ViGEmBus (Host Gamepads)".to_owned(),
+            detail,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let writable = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/uinput")
+            .is_ok();
+        let detail = if writable {
+            "/dev/uinput is writable (multi-controller ready)".to_owned()
+        } else {
+            "/dev/uinput needs input group access (log out & back in after)".to_owned()
+        };
+        (
+            writable,
+            true,
+            "Linux uinput (Host Gamepads)".to_owned(),
+            detail,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        (
+            false,
+            false,
+            "Gamepad Support (macOS)".to_owned(),
+            "Client controllers work out of the box; Host virtual gamepads require a signed DriverKit extension.".to_owned(),
+        )
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn check_vigembus_windows() -> bool {
+    let paths = [
+        r"C:\Windows\System32\drivers\ViGEmBus.sys",
+        r"C:\Program Files\Nefarius Software Solutions\ViGEmBus",
+    ];
+    if paths.iter().any(|p| Path::new(p).exists()) {
+        return true;
+    }
+    std::process::Command::new("sc")
+        .args(["query", "ViGEmBus"])
+        .output()
+        .map(|out| {
+            let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+            text.contains("RUNNING") || text.contains("STOPPED")
+        })
+        .unwrap_or(false)
+}
+
 /// Launches the platform's native installer command in a visible terminal window so
 /// the user sees download progress and can approve OS prompts (UAC / sudo).
 pub fn launch_installer(status: &DependencyStatus) -> AppResult<()> {
-    if status.sunshine_installed && status.moonlight_installed {
+    let need_gamepad = status.gamepad_supported && !status.gamepad_installed;
+    if status.sunshine_installed && status.moonlight_installed && !need_gamepad {
         return Ok(());
     }
     if status.install_command.is_empty() {
@@ -112,7 +190,7 @@ pub fn launch_installer(status: &DependencyStatus) -> AppResult<()> {
             .args(["-NoExit", "-Command", &script])
             .spawn()
             .map_err(|e| AppError::Internal(format!("Failed to launch PowerShell installer: {e}")))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -208,11 +286,11 @@ fn find_flatpak(_app_id: &str) -> Option<PathBuf> {
 fn detect_platform() -> (String, String) {
     #[cfg(target_os = "windows")]
     {
-        return ("windows".to_owned(), "Windows".to_owned());
+        ("windows".to_owned(), "Windows".to_owned())
     }
     #[cfg(target_os = "macos")]
     {
-        return ("macos".to_owned(), "macOS".to_owned());
+        ("macos".to_owned(), "macOS".to_owned())
     }
     #[cfg(target_os = "linux")]
     {
@@ -237,8 +315,13 @@ fn detect_platform() -> (String, String) {
     }
 }
 
-fn build_install_command(platform_id: &str, need_sunshine: bool, need_moonlight: bool) -> String {
-    if !need_sunshine && !need_moonlight {
+fn build_install_command(
+    platform_id: &str,
+    need_sunshine: bool,
+    need_moonlight: bool,
+    need_gamepad: bool,
+) -> String {
+    if !need_sunshine && !need_moonlight && !need_gamepad {
         return String::new();
     }
 
@@ -250,6 +333,9 @@ fn build_install_command(platform_id: &str, need_sunshine: bool, need_moonlight:
             }
             if need_moonlight {
                 cmds.push("winget install -e --id MoonlightGameStreamingProject.Moonlight --accept-source-agreements --accept-package-agreements");
+            }
+            if need_gamepad {
+                cmds.push("winget install -e --id Nefarius.ViGEmBus --accept-source-agreements --accept-package-agreements");
             }
             cmds.join("; ")
         }
@@ -264,6 +350,7 @@ fn build_install_command(platform_id: &str, need_sunshine: bool, need_moonlight:
             cmds.join(" && ")
         }
         "cachyos" => {
+            let mut cmds = Vec::new();
             let mut pkgs = Vec::new();
             if need_sunshine {
                 pkgs.push("sunshine");
@@ -271,12 +358,20 @@ fn build_install_command(platform_id: &str, need_sunshine: bool, need_moonlight:
             if need_moonlight {
                 pkgs.push("moonlight-qt");
             }
-            // CachyOS ships sunshine & moonlight-qt in its repos; fall back to AUR helper if needed.
-            format!(
-                "if command -v paru >/dev/null 2>&1; then paru -S --needed {}; else sudo pacman -S --needed {}; fi",
-                pkgs.join(" "),
-                pkgs.join(" ")
-            )
+            if !pkgs.is_empty() {
+                // CachyOS ships sunshine & moonlight-qt in its repos; fall back to AUR helper if needed.
+                cmds.push(format!(
+                    "if command -v paru >/dev/null 2>&1; then paru -S --needed {}; else sudo pacman -S --needed {}; fi",
+                    pkgs.join(" "),
+                    pkgs.join(" ")
+                ));
+            }
+            if need_gamepad {
+                cmds.push(
+                    "sudo usermod -aG input \"$USER\" && echo 'Granted input group access for /dev/uinput — log out and back in to apply.'".to_owned(),
+                );
+            }
+            cmds.join(" && ")
         }
         "arch" => {
             let mut cmds = Vec::new();
@@ -288,9 +383,15 @@ fn build_install_command(platform_id: &str, need_sunshine: bool, need_moonlight:
                     "if command -v paru >/dev/null 2>&1; then paru -S --needed sunshine; elif command -v yay >/dev/null 2>&1; then yay -S --needed sunshine; else flatpak install -y flathub dev.lizardbyte.app.Sunshine; fi".to_owned(),
                 );
             }
+            if need_gamepad {
+                cmds.push(
+                    "sudo usermod -aG input \"$USER\" && echo 'Granted input group access for /dev/uinput — log out and back in to apply.'".to_owned(),
+                );
+            }
             cmds.join(" && ")
         }
         "ubuntu" | "debian" | "fedora" | "linux" => {
+            let mut cmds = Vec::new();
             let mut apps = Vec::new();
             if need_sunshine {
                 apps.push("dev.lizardbyte.app.Sunshine");
@@ -298,7 +399,15 @@ fn build_install_command(platform_id: &str, need_sunshine: bool, need_moonlight:
             if need_moonlight {
                 apps.push("com.moonlight_stream.Moonlight");
             }
-            format!("flatpak install -y flathub {}", apps.join(" "))
+            if !apps.is_empty() {
+                cmds.push(format!("flatpak install -y flathub {}", apps.join(" ")));
+            }
+            if need_gamepad {
+                cmds.push(
+                    "sudo usermod -aG input \"$USER\" && echo 'Granted input group access for /dev/uinput — log out and back in to apply.'".to_owned(),
+                );
+            }
+            cmds.join(" && ")
         }
         _ => String::new(),
     }

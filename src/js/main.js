@@ -1,4 +1,5 @@
 import { api, listenEvent } from "./api.js";
+import { unmountInputCheck } from "./components/input-check.js";
 import { openSessionModal } from "./components/session-modal.js";
 import { openSetupModal } from "./components/setup-modal.js";
 import { renderDashboard } from "./pages/dashboard.js";
@@ -68,6 +69,7 @@ function navigate(route) {
 
 async function renderCurrentPage(animate = false) {
   if (!pageRoot) return;
+  unmountInputCheck();
   const ctx = { navigate, rerender: () => renderCurrentPage(false), updateTopbar, updateBadges };
 
   if (animate) {
@@ -257,10 +259,12 @@ async function bootstrap() {
   updateBadges();
   renderCurrentPage(true);
 
-  // Prompt user to install missing Sunshine/Moonlight once on startup.
+  // Prompt user to install missing Sunshine/Moonlight (or Windows ViGEmBus) once on startup.
   try {
     const depStatus = await api.getDependencyStatus();
-    if (!depStatus.sunshineInstalled || !depStatus.moonlightInstalled) {
+    const isWindows = /Win/i.test(navigator.platform || navigator.userAgent || "");
+    const needWinGamepad = isWindows && depStatus.gamepadSupported && !depStatus.gamepadInstalled;
+    if (!depStatus.sunshineInstalled || !depStatus.moonlightInstalled || needWinGamepad) {
       openSetupModal(depStatus);
     }
   } catch {

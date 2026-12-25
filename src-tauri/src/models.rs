@@ -213,7 +213,7 @@ pub struct SessionRequestOutcome {
     pub reason: Option<String>,
 }
 
-/// Detection status for Sunshine (Host) and Moonlight (Client) streaming engines.
+/// Detection status for Sunshine (Host), Moonlight (Client), and virtual gamepad support.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DependencyStatus {
@@ -221,6 +221,14 @@ pub struct DependencyStatus {
     pub sunshine_path: Option<String>,
     pub moonlight_installed: bool,
     pub moonlight_path: Option<String>,
+    #[serde(default)]
+    pub gamepad_installed: bool,
+    #[serde(default)]
+    pub gamepad_supported: bool,
+    #[serde(default)]
+    pub gamepad_label: String,
+    #[serde(default)]
+    pub gamepad_detail: String,
     pub platform_id: String,
     pub platform_label: String,
     pub install_command: String,

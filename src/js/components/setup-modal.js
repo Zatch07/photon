@@ -12,15 +12,17 @@ export function openSetupModal(initialStatus, onUpdated) {
   if (!backdrop) return;
 
   const render = (status) => {
-    const missingAny = !status.sunshineInstalled || !status.moonlightInstalled;
+    const needGamepad = Boolean(status.gamepadSupported) && !status.gamepadInstalled;
+    const missingAny =
+      !status.sunshineInstalled || !status.moonlightInstalled || needGamepad;
 
     backdrop.innerHTML = `
-      <div class="modal-card" style="max-width: 480px;">
+      <div class="modal-card" style="max-width: 500px;">
         <div class="modal-head">
           <div class="modal-shield">${DOWNLOAD_ICON}</div>
           <div>
             <h2 id="session-modal-title" class="page-title" style="font-size: 17px;">
-              ${missingAny ? "Install Streaming Engines" : "All Streaming Engines Ready"}
+              ${missingAny ? "Install Streaming Engines & Gamepad Support" : "All Engines & Controllers Ready"}
             </h2>
             <p class="page-subtitle">
               Detected platform: <span class="mono">${escapeHtml(status.platformLabel)}</span>
@@ -46,6 +48,22 @@ export function openSetupModal(initialStatus, onUpdated) {
             </div>
             <span class="badge ${status.moonlightInstalled ? "badge-online" : ""}">
               ${status.moonlightInstalled ? "Installed" : "Missing"}
+            </span>
+          </div>
+
+          <div class="list-item">
+            <div class="list-item-info">
+              <span class="list-item-title">${escapeHtml(status.gamepadLabel || "Gamepad Support")}</span>
+              <span class="list-item-sub">${escapeHtml(status.gamepadDetail || "Client controllers work automatically via SDL.")}</span>
+            </div>
+            <span class="badge ${status.gamepadInstalled ? "badge-online" : ""}">
+              ${
+                status.gamepadInstalled
+                  ? "Ready"
+                  : status.gamepadSupported
+                    ? "Setup Needed"
+                    : "Client Only"
+              }
             </span>
           </div>
         </div>
@@ -91,8 +109,12 @@ export function openSetupModal(initialStatus, onUpdated) {
         const refreshed = await api.getDependencyStatus();
         onUpdated?.(refreshed);
         render(refreshed);
-        if (refreshed.sunshineInstalled && refreshed.moonlightInstalled) {
-          showToast("Sunshine and Moonlight detected!", "success");
+        if (
+          refreshed.sunshineInstalled &&
+          refreshed.moonlightInstalled &&
+          (!refreshed.gamepadSupported || refreshed.gamepadInstalled)
+        ) {
+          showToast("Sunshine, Moonlight, and gamepad support are ready!", "success");
         }
       } catch (err) {
         showToast(String(err), "error");
