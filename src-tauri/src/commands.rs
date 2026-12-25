@@ -17,7 +17,9 @@ use crate::net::control;
 use crate::net::presence::sweep_presence;
 use crate::net::protocol::SessionResponse;
 use crate::net::start_network;
-use crate::net::tunnel::{start_client_tunnel, EVENT_SESSION_STATE};
+use crate::net::tunnel::{
+    preflight_client_ports, start_client_tunnel, EVENT_SESSION_STATE,
+};
 use crate::sidecar::deps;
 use crate::state::{ActiveSession, AppState};
 use crate::updater;
@@ -71,10 +73,17 @@ pub async fn get_network_status(state: State<'_, AppState>) -> AppResult<Network
 }
 
 /// Switches between Host and Client operating modes and persists the preference.
+/// Stops the opposite Photon-managed engine so leftover processes never block local ports.
 #[tauri::command]
 pub async fn set_mode(state: State<'_, AppState>, mode: AppMode) -> AppResult<AppMode> {
     state.storage.set_default_mode(mode)?;
     *state.mode.write().await = mode;
+    if state.active_session.read().await.is_none() {
+        match mode {
+            AppMode::Client => state.sidecars.stop_sunshine(),
+            AppMode::Host => state.sidecars.stop_moonlight(),
+        }
+    }
     Ok(mode)
 }
 
@@ -332,6 +341,14 @@ pub async fn send_session_request(
 
     let identity = state.storage.get_identity()?;
     let my_mode = *state.mode.read().await;
+
+    // Pre-flight check BEFORE bothering the Host: stop any leftover Photon-managed
+    // Sunshine and verify local 127.0.0.1 tunnel ports are free.
+    if my_mode == AppMode::Client {
+        state.sidecars.stop_sunshine();
+        preflight_client_ports().await?;
+    }
+
     let session_id = generate_session_id();
     let peer_username = state
         .storage
@@ -358,7 +375,16 @@ pub async fn send_session_request(
             pairing_pin,
         } => {
             // Establish the Client-side 127.0.0.1 TCP+UDP QUIC tunnel immediately.
-            let tunnel = start_client_tunnel(&ep, &endpoint_id).await?;
+            // If a local port conflict occurred after approval, notify Host so it never hangs on "Negotiating".
+            let tunnel = match start_client_tunnel(&ep, &endpoint_id).await {
+                Ok(t) => t,
+                Err(err) => {
+                    tracing::error!(%err, "Failed to start local client tunnel; notifying Host");
+                    let _ = control::send_session_end(&ep, &endpoint_id, &resp_id).await;
+                    let _ = app.emit("photon://sidecar-warning", err.to_string());
+                    return Err(err);
+                }
+            };
             *state.client_tunnel.write().await = Some(tunnel);
 
             // Spawn Moonlight targeting 127.0.0.1 over the tunnel (using an isolated profile per friend).

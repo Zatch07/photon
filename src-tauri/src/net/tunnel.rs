@@ -177,6 +177,19 @@ impl ProtocolHandler for TunnelHandler {
                                 break;
                             }
                         }
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                std::io::ErrorKind::ConnectionReset
+                                    | std::io::ErrorKind::ConnectionRefused
+                                    | std::io::ErrorKind::Interrupted
+                                    | std::io::ErrorKind::WouldBlock
+                            ) =>
+                        {
+                            // Windows Winsock returns WSAECONNRESET (10054) on ICMP Port Unreachable
+                            // before Sunshine opens the UDP port; never tear down the relay loop for it.
+                            continue;
+                        }
                         Err(err) => {
                             tracing::debug!(port, %err, "Host UDP recv_from error");
                             break;
@@ -267,6 +280,71 @@ impl ProtocolHandler for TunnelHandler {
     }
 }
 
+/// Checks upfront that all local `127.0.0.1` ports required for Client tunneling
+/// are free, returning an actionable message (naming standalone Sunshine if detected).
+pub async fn preflight_client_ports() -> AppResult<()> {
+    let mut tcp_listeners = Vec::with_capacity(SUNSHINE_TCP_PORTS.len());
+    for &port in SUNSHINE_TCP_PORTS {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let listener = TcpListener::bind(addr)
+            .await
+            .map_err(|e| format_port_conflict("TCP", port, &e))?;
+        tcp_listeners.push(listener);
+    }
+    let mut udp_sockets = Vec::with_capacity(SUNSHINE_UDP_PORTS.len());
+    for &port in SUNSHINE_UDP_PORTS {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let sock = UdpSocket::bind(addr)
+            .await
+            .map_err(|e| format_port_conflict("UDP", port, &e))?;
+        udp_sockets.push(sock);
+    }
+    drop(tcp_listeners);
+    drop(udp_sockets);
+    Ok(())
+}
+
+/// Checks whether a standalone Sunshine instance is already bound to a loopback port.
+pub async fn is_local_port_in_use(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect(addr).await.is_ok()
+}
+
+fn format_port_conflict(proto: &str, port: u16, err: &std::io::Error) -> AppError {
+    let hint = if matches!(
+        err.kind(),
+        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+    ) {
+        if is_sunshine_service_running() {
+            " — standalone SunshineService is running. Stop it first (Admin PowerShell: Stop-Service SunshineService -Force; Set-Service SunshineService -StartupType Manual)."
+        } else if cfg!(windows) {
+            " — another Sunshine process is already using this port. Close it (or run Stop-Service SunshineService -Force as Admin) before connecting as Client."
+        } else {
+            " — another Sunshine process is already using this port. Stop it (e.g. systemctl --user stop sunshine) before connecting as Client."
+        }
+    } else {
+        ""
+    };
+    AppError::Internal(format!("Local {proto} port {port} is unavailable: {err}{hint}"))
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_sunshine_service_running() -> bool {
+    std::process::Command::new("sc")
+        .args(["query", "SunshineService"])
+        .output()
+        .map(|out| {
+            let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+            text.contains("RUNNING")
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_sunshine_service_running() -> bool {
+    false
+}
+
 /// Starts the Client-side `127.0.0.1` port forwarder connected to `host_endpoint_id`
 /// over `/stream-app/tunnel/1` so Moonlight can connect directly to `127.0.0.1`.
 pub async fn start_client_tunnel(
@@ -278,6 +356,29 @@ pub async fn start_client_tunnel(
         .parse()
         .map_err(|e| AppError::InvalidInput(format!("Invalid host EndpointId: {e}")))?;
 
+    // 1. Bind local TCP & UDP sockets BEFORE opening the QUIC tunnel so any local
+    // port conflict fails cleanly without opening a doomed tunnel to the Host.
+    let mut tcp_listeners: Vec<(u16, TcpListener)> = Vec::with_capacity(SUNSHINE_TCP_PORTS.len());
+    for &port in SUNSHINE_TCP_PORTS {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let listener = TcpListener::bind(addr)
+            .await
+            .map_err(|e| format_port_conflict("TCP", port, &e))?;
+        tcp_listeners.push((port, listener));
+    }
+
+    let udp_sockets: Arc<HashMap<u16, Arc<UdpSocket>>> = {
+        let mut map = HashMap::new();
+        for &port in SUNSHINE_UDP_PORTS {
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            let sock = UdpSocket::bind(addr)
+                .await
+                .map_err(|e| format_port_conflict("UDP", port, &e))?;
+            map.insert(port, Arc::new(sock));
+        }
+        Arc::new(map)
+    };
+
     let connection = endpoint
         .connect(host_id, TUNNEL_ALPN)
         .await
@@ -285,18 +386,7 @@ pub async fn start_client_tunnel(
 
     let mut tasks: Vec<AbortHandle> = Vec::new();
 
-    // 1. Bind local TCP listeners for Moonlight -> Host Sunshine TCP ports.
-    for &port in SUNSHINE_TCP_PORTS {
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let listener = TcpListener::bind(addr).await.map_err(|e| {
-            let hint = if matches!(e.kind(), std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied) {
-                " (Is a background Sunshine service already running on this PC? Stop it before connecting as Client.)"
-            } else {
-                ""
-            };
-            AppError::Internal(format!("Failed to bind local TCP {port}: {e}{hint}"))
-        })?;
-
+    for (port, listener) in tcp_listeners {
         let conn_clone = connection.clone();
         let join = tokio::spawn(async move {
             loop {
@@ -328,24 +418,6 @@ pub async fn start_client_tunnel(
         tasks.push(join.abort_handle());
     }
 
-    // 2. Bind local UDP sockets for Moonlight -> Host Sunshine UDP ports over QUIC datagrams.
-    let udp_sockets: Arc<HashMap<u16, Arc<UdpSocket>>> = {
-        let mut map = HashMap::new();
-        for &port in SUNSHINE_UDP_PORTS {
-            let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            let sock = UdpSocket::bind(addr).await.map_err(|e| {
-                let hint = if matches!(e.kind(), std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied) {
-                    " (Is a background Sunshine service already running on this PC? Stop it before connecting as Client.)"
-                } else {
-                    ""
-                };
-                AppError::Internal(format!("Failed to bind local UDP {port}: {e}{hint}"))
-            })?;
-            map.insert(port, Arc::new(sock));
-        }
-        Arc::new(map)
-    };
-
     let last_client_addrs: Arc<RwLock<HashMap<u16, SocketAddr>>> =
         Arc::new(RwLock::new(HashMap::new()));
 
@@ -372,6 +444,17 @@ pub async fn start_client_tunnel(
                             tracing::debug!(port, %err, "Client send_datagram stopped");
                             break;
                         }
+                    }
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionRefused
+                                | std::io::ErrorKind::Interrupted
+                                | std::io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        continue;
                     }
                     Err(err) => {
                         tracing::debug!(port, %err, "Client UDP recv_from error");

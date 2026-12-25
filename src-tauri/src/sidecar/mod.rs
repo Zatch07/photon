@@ -104,6 +104,20 @@ impl SidecarManager {
         let _guard = self.sunshine_lock.lock().await;
         self.stop_sunshine();
 
+        // Fail immediately if a standalone Sunshine instance already owns port 47989.
+        if crate::net::tunnel::is_local_port_in_use(47989).await {
+            let hint = if crate::net::tunnel::is_sunshine_service_running() {
+                "Stop standalone SunshineService first (Admin PowerShell: Stop-Service SunshineService -Force; Set-Service SunshineService -StartupType Manual)."
+            } else if cfg!(windows) {
+                "Close the other running Sunshine instance before hosting with Photon."
+            } else {
+                "Stop the other running Sunshine instance (e.g. systemctl --user stop sunshine) before hosting with Photon."
+            };
+            return Err(AppError::Conflict(format!(
+                "Port 47989 is already in use on this PC. {hint}"
+            )));
+        }
+
         let runtime_dir = app
             .path()
             .app_data_dir()
