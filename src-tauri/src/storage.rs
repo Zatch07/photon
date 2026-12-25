@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS friends (
     endpoint_id   TEXT PRIMARY KEY,
     username      TEXT NOT NULL,
+    nickname      TEXT,
     added_at      TEXT NOT NULL,
     last_seen_at  TEXT,
     perm_gamepad  INTEGER NOT NULL DEFAULT 1,
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS friends (
 CREATE TABLE IF NOT EXISTS friend_requests (
     endpoint_id  TEXT PRIMARY KEY,
     username     TEXT NOT NULL,
+    nickname     TEXT,
     direction    TEXT NOT NULL CHECK (direction IN ('incoming', 'outgoing')),
     state        TEXT NOT NULL CHECK (state IN ('pending', 'accepted', 'rejected')),
     created_at   TEXT NOT NULL
@@ -98,6 +100,7 @@ impl Storage {
         drop(stmt);
 
         let additions = [
+            ("nickname", "TEXT"),
             ("perm_gamepad", "INTEGER NOT NULL DEFAULT 1"),
             ("perm_mouse", "INTEGER NOT NULL DEFAULT 1"),
             ("perm_keyboard", "INTEGER NOT NULL DEFAULT 1"),
@@ -107,6 +110,15 @@ impl Storage {
             if !existing.iter().any(|name| name == col) {
                 conn.execute(&format!("ALTER TABLE friends ADD COLUMN {col} {ddl}"), [])?;
             }
+        }
+
+        let mut req_stmt = conn.prepare("PRAGMA table_info(friend_requests)")?;
+        let req_cols: Vec<String> = req_stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(req_stmt);
+        if !req_cols.iter().any(|name| name == "nickname") {
+            conn.execute("ALTER TABLE friend_requests ADD COLUMN nickname TEXT", [])?;
         }
         Ok(())
     }
@@ -315,9 +327,9 @@ impl Storage {
     pub fn list_friends(&self) -> AppResult<Vec<Friend>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT endpoint_id, username, added_at, last_seen_at,
+            "SELECT endpoint_id, username, nickname, added_at, last_seen_at,
                     perm_gamepad, perm_mouse, perm_keyboard, auto_accept
-             FROM friends ORDER BY LOWER(username) ASC",
+             FROM friends ORDER BY LOWER(COALESCE(NULLIF(TRIM(nickname), ''), username)) ASC",
         )?;
         let rows = stmt
             .query_map([], row_to_friend)?
@@ -330,7 +342,7 @@ impl Storage {
         let conn = self.lock_conn()?;
         let row = conn
             .query_row(
-                "SELECT endpoint_id, username, added_at, last_seen_at,
+                "SELECT endpoint_id, username, nickname, added_at, last_seen_at,
                         perm_gamepad, perm_mouse, perm_keyboard, auto_accept
                  FROM friends WHERE endpoint_id = ?1",
                 params![endpoint_id],
@@ -338,6 +350,26 @@ impl Storage {
             )
             .optional()?;
         Ok(row)
+    }
+
+    /// Sets or clears a friend's local custom nickname (never overwritten by remote presence pings).
+    pub fn update_friend_nickname(
+        &self,
+        endpoint_id: &str,
+        raw_nickname: Option<&str>,
+    ) -> AppResult<Friend> {
+        let clean = normalize_nickname(raw_nickname);
+        let conn = self.lock_conn()?;
+        let updated = conn.execute(
+            "UPDATE friends SET nickname = ?1 WHERE endpoint_id = ?2",
+            params![clean, endpoint_id],
+        )?;
+        if updated == 0 {
+            return Err(AppError::NotFound("Friend not found in whitelist".into()));
+        }
+        drop(conn);
+        self.get_friend(endpoint_id)?
+            .ok_or_else(|| AppError::NotFound("Friend not found in whitelist".into()))
     }
 
     /// Saves default input permissions and trusted auto-accept setting for a friend.
@@ -441,23 +473,23 @@ impl Storage {
             ));
         }
 
-        let display_name = alias
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+        let custom_nickname = normalize_nickname(alias);
+        let display_name = custom_nickname
+            .clone()
             .unwrap_or_else(|| short_id(&endpoint_id));
         let now = Utc::now().to_rfc3339();
 
         let conn = self.lock_conn()?;
         conn.execute(
-            "INSERT INTO friend_requests (endpoint_id, username, direction, state, created_at)
-             VALUES (?1, ?2, 'outgoing', 'pending', ?3)
+            "INSERT INTO friend_requests (endpoint_id, username, nickname, direction, state, created_at)
+             VALUES (?1, ?2, ?3, 'outgoing', 'pending', ?4)
              ON CONFLICT(endpoint_id) DO UPDATE SET
                username = excluded.username,
+               nickname = excluded.nickname,
                direction = 'outgoing',
                state = 'pending',
                created_at = excluded.created_at",
-            params![endpoint_id, display_name, now],
+            params![endpoint_id, display_name, custom_nickname, now],
         )?;
 
         Ok(FriendRequestRecord {
@@ -470,44 +502,46 @@ impl Storage {
     }
 
     /// Accepts a pending friend request and moves the peer permanently into `friends`.
-    pub fn accept_friend_request(&self, endpoint_id: &str) -> AppResult<Friend> {
+    /// Optional `alias` sets a local custom nickname that persists across presence pings.
+    pub fn accept_friend_request(
+        &self,
+        endpoint_id: &str,
+        alias: Option<&str>,
+    ) -> AppResult<Friend> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
 
-        let username: Option<String> = tx
+        let row: Option<(String, Option<String>)> = tx
             .query_row(
-                "SELECT username FROM friend_requests WHERE endpoint_id = ?1 AND state = 'pending'",
+                "SELECT username, nickname FROM friend_requests WHERE endpoint_id = ?1 AND state = 'pending'",
                 params![endpoint_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
 
-        let username = username.ok_or_else(|| {
+        let (remote_username, stored_nickname) = row.ok_or_else(|| {
             AppError::NotFound(format!("No pending friend request for {endpoint_id}"))
         })?;
+        let nickname = normalize_nickname(alias).or_else(|| normalize_nickname(stored_nickname.as_deref()));
 
         let now = Utc::now().to_rfc3339();
         tx.execute(
-            "INSERT INTO friends (endpoint_id, username, added_at, last_seen_at)
-             VALUES (?1, ?2, ?3, NULL)
-             ON CONFLICT(endpoint_id) DO UPDATE SET username = excluded.username",
-            params![endpoint_id, username, now],
+            "INSERT INTO friends (endpoint_id, username, nickname, added_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, NULL)
+             ON CONFLICT(endpoint_id) DO UPDATE SET
+               username = excluded.username,
+               nickname = COALESCE(excluded.nickname, friends.nickname)",
+            params![endpoint_id, remote_username, nickname, now],
         )?;
         tx.execute(
             "UPDATE friend_requests SET state = 'accepted' WHERE endpoint_id = ?1",
             params![endpoint_id],
         )?;
         tx.commit()?;
+        drop(conn);
 
-        Ok(Friend {
-            endpoint_id: endpoint_id.to_owned(),
-            username,
-            status: PresenceStatus::Offline,
-            added_at: now,
-            last_seen_at: None,
-            default_permissions: InputPermissions::default(),
-            auto_accept: false,
-        })
+        self.get_friend(endpoint_id)?
+            .ok_or_else(|| AppError::Internal("Accepted friend missing from database".into()))
     }
 
     /// Rejects or cancels a pending friend request.
@@ -599,60 +633,61 @@ impl Storage {
 
     /// Promotes a pending outgoing friend request into `friends` upon receiving
     /// a verified `FriendAccept` over `/stream-app/control/1`.
+    /// Preserves any optional nickname typed when sending the request.
     pub fn accept_friend_from_peer(
         &self,
         endpoint_id: &str,
         raw_username: &str,
     ) -> AppResult<Option<Friend>> {
-        let username = sanitize_username(raw_username, endpoint_id);
+        let remote_username = sanitize_username(raw_username, endpoint_id);
         let now = Utc::now().to_rfc3339();
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
 
-        let exists: Option<i64> = tx
+        let existing: Option<Option<String>> = tx
             .query_row(
-                "SELECT 1 FROM friend_requests
+                "SELECT nickname FROM friend_requests
                  WHERE endpoint_id = ?1 AND direction = 'outgoing' AND state = 'pending'",
                 params![endpoint_id],
                 |r| r.get(0),
             )
             .optional()?;
 
-        if exists.is_none() {
+        let Some(stored_nickname) = existing else {
             return Ok(None);
-        }
+        };
+        let nickname = normalize_nickname(stored_nickname.as_deref());
 
         tx.execute(
-            "INSERT INTO friends (endpoint_id, username, added_at, last_seen_at)
-             VALUES (?1, ?2, ?3, ?3)
+            "INSERT INTO friends (endpoint_id, username, nickname, added_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
              ON CONFLICT(endpoint_id) DO UPDATE SET
                username = excluded.username,
+               nickname = COALESCE(excluded.nickname, friends.nickname),
                last_seen_at = excluded.last_seen_at",
-            params![endpoint_id, username, now],
+            params![endpoint_id, remote_username, nickname, now],
         )?;
         tx.execute(
             "UPDATE friend_requests SET state = 'accepted' WHERE endpoint_id = ?1",
             params![endpoint_id],
         )?;
         tx.commit()?;
+        drop(conn);
 
-        Ok(Some(Friend {
-            endpoint_id: endpoint_id.to_owned(),
-            username,
-            status: PresenceStatus::Online,
-            added_at: now.clone(),
-            last_seen_at: Some(now),
-            default_permissions: InputPermissions::default(),
-            auto_accept: false,
-        }))
+        let mut friend = self.get_friend(endpoint_id)?;
+        if let Some(f) = friend.as_mut() {
+            f.status = PresenceStatus::Online;
+        }
+        Ok(friend)
     }
 
-    /// Updates `last_seen_at` (and optionally synced display username) for a friend.
+    /// Updates `last_seen_at` (and the peer's remote system `username`), while
+    /// preserving any local custom `nickname`. Returns the effective display name.
     pub fn touch_friend_last_seen(
         &self,
         endpoint_id: &str,
         raw_username: Option<&str>,
-    ) -> AppResult<()> {
+    ) -> AppResult<Option<String>> {
         let now = Utc::now().to_rfc3339();
         let conn = self.lock_conn()?;
         if let Some(name) = raw_username.map(str::trim).filter(|s| !s.is_empty()) {
@@ -667,7 +702,14 @@ impl Storage {
                 params![now, endpoint_id],
             )?;
         }
-        Ok(())
+        let display: Option<String> = conn
+            .query_row(
+                "SELECT COALESCE(NULLIF(TRIM(nickname), ''), username) FROM friends WHERE endpoint_id = ?1",
+                params![endpoint_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(display)
     }
 
     /// Updates a single PipeWire app audio exclusion rule.
@@ -737,19 +779,34 @@ fn sanitize_username(raw: &str, endpoint_id: &str) -> String {
     }
 }
 
+fn normalize_nickname(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(48).collect())
+}
+
 fn row_to_friend(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
+    let remote_username: String = r.get(1)?;
+    let nickname: Option<String> = r.get(2)?;
+    let clean_nick = normalize_nickname(nickname.as_deref());
+    let display_name = clean_nick
+        .clone()
+        .unwrap_or_else(|| remote_username.clone());
     Ok(Friend {
         endpoint_id: r.get(0)?,
-        username: r.get(1)?,
+        username: display_name,
+        nickname: clean_nick,
+        remote_username,
         status: PresenceStatus::Offline,
-        added_at: r.get(2)?,
-        last_seen_at: r.get(3)?,
+        latency_ms: None,
+        added_at: r.get(3)?,
+        last_seen_at: r.get(4)?,
         default_permissions: InputPermissions {
-            gamepad: r.get::<_, i64>(4)? != 0,
-            mouse: r.get::<_, i64>(5)? != 0,
-            keyboard: r.get::<_, i64>(6)? != 0,
+            gamepad: r.get::<_, i64>(5)? != 0,
+            mouse: r.get::<_, i64>(6)? != 0,
+            keyboard: r.get::<_, i64>(7)? != 0,
         },
-        auto_accept: r.get::<_, i64>(7)? != 0,
+        auto_accept: r.get::<_, i64>(8)? != 0,
     })
 }
 
@@ -795,3 +852,47 @@ fn restrict_file_permissions(path: &Path) {
 
 #[cfg(not(unix))]
 fn restrict_file_permissions(_path: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_custom_nicknames_across_accept_and_presence_updates() {
+        let dir = std::env::temp_dir().join(format!("photon-nick-test-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+        let db_path = dir.join("photon.db");
+        let storage = Storage::open(&db_path).expect("open temp db");
+
+        let peer_id = SecretKey::generate().public().to_string();
+        storage
+            .create_outgoing_friend_request(&peer_id, Some("Living Room Rig"))
+            .expect("create outgoing request");
+
+        let accepted = storage
+            .accept_friend_from_peer(&peer_id, "DESKTOP-XYZ99")
+            .expect("accept from peer")
+            .expect("friend created");
+        assert_eq!(accepted.username, "Living Room Rig");
+        assert_eq!(accepted.nickname.as_deref(), Some("Living Room Rig"));
+        assert_eq!(accepted.remote_username, "DESKTOP-XYZ99");
+
+        // Simulated PresencePong with remote system name must NOT clobber nickname.
+        let effective = storage
+            .touch_friend_last_seen(&peer_id, Some("DESKTOP-RENAMED"))
+            .expect("touch last seen");
+        assert_eq!(effective.as_deref(), Some("Living Room Rig"));
+
+        let fetched = storage.get_friend(&peer_id).unwrap().unwrap();
+        assert_eq!(fetched.username, "Living Room Rig");
+        assert_eq!(fetched.remote_username, "DESKTOP-RENAMED");
+
+        // Clearing nickname falls back to latest remote system hostname.
+        let cleared = storage
+            .update_friend_nickname(&peer_id, Some("   "))
+            .expect("clear nickname");
+        assert_eq!(cleared.nickname, None);
+        assert_eq!(cleared.username, "DESKTOP-RENAMED");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

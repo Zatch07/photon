@@ -25,6 +25,29 @@ function formatPathLabel(telemetry) {
   return "Connected";
 }
 
+function latencyTier(ms) {
+  if (typeof ms !== "number") return "";
+  if (ms < 35) return "good";
+  if (ms < 85) return "ok";
+  return "high";
+}
+
+function positionPillThumb(groupEl, instant = false) {
+  if (!groupEl) return;
+  const thumb = groupEl.querySelector(".pill-thumb");
+  const active = groupEl.querySelector(".pill-btn.active");
+  if (!thumb || !active) return;
+  if (instant) {
+    thumb.style.transition = "none";
+  }
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.transform = `translateX(${active.offsetLeft - 3}px)`;
+  if (instant) {
+    void thumb.offsetWidth;
+    thumb.style.transition = "";
+  }
+}
+
 function chatMessageMarkup(msg) {
   return `
     <div class="chat-row ${msg.fromSelf ? "is-self" : ""}">
@@ -125,22 +148,25 @@ export function renderDashboard(root, { navigate, rerender }) {
         <section class="card quick-quality-card">
           <div class="quick-quality-head">
             <span class="quick-quality-title">Quick Host Quality</span>
-            <span class="quick-quality-summary mono">${st.resolution?.height || 1080}p · ${st.fps || 60} FPS · ${Math.round((st.bitrateKbps || 20000) / 1000)} Mbps</span>
+            <span class="quick-quality-summary mono" id="quick-quality-summary">${st.resolution?.height || 1080}p · ${st.fps || 60} FPS · ${Math.round((st.bitrateKbps || 20000) / 1000)} Mbps</span>
           </div>
           <div class="quick-quality-groups">
-            <div class="pill-group" aria-label="Resolution preset">
+            <div class="pill-group" data-group="res" aria-label="Resolution preset">
+              <div class="pill-thumb" aria-hidden="true"></div>
               ${RES_PRESETS.map(
                 (r) =>
                   `<button type="button" class="pill-btn q-res-btn ${st.resolution?.height === r.height ? "active" : ""}" data-w="${r.width}" data-h="${r.height}">${r.label}</button>`
               ).join("")}
             </div>
-            <div class="pill-group" aria-label="FPS preset">
+            <div class="pill-group" data-group="fps" aria-label="FPS preset">
+              <div class="pill-thumb" aria-hidden="true"></div>
               ${FPS_PRESETS.map(
                 (fps) =>
                   `<button type="button" class="pill-btn q-fps-btn ${st.fps === fps ? "active" : ""}" data-fps="${fps}">${fps} FPS</button>`
               ).join("")}
             </div>
-            <div class="pill-group" aria-label="Bitrate preset">
+            <div class="pill-group" data-group="bps" aria-label="Bitrate preset">
+              <div class="pill-thumb" aria-hidden="true"></div>
               ${BITRATE_PRESETS.map(
                 (kbps) =>
                   `<button type="button" class="pill-btn q-bps-btn ${st.bitrateKbps === kbps ? "active" : ""}" data-bps="${kbps}">${Math.round(kbps / 1000)} Mbps</button>`
@@ -190,6 +216,7 @@ export function renderDashboard(root, { navigate, rerender }) {
                 ? `${telemetry.rttMs} ms`
                 : "— ms"
             }</span>
+            <button id="session-ping-btn" class="badge latency-pill mono ${latencyTier(telemetry.rttMs)}" type="button" title="Run instant latency check to ${escapeHtml(session.peerUsername)}">Check Ping</button>
             <span id="session-rate-badge" class="badge mono">${
               telemetry.connected
                 ? `↓ ${telemetry.rxMbps.toFixed(1)} · ↑ ${telemetry.txMbps.toFixed(1)} Mbps`
@@ -301,9 +328,18 @@ export function renderDashboard(root, { navigate, rerender }) {
                       <span class="status-dot ${online ? "online" : "offline"}" aria-hidden="true"></span>
                       <span class="friend-name">${escapeHtml(friend.username)}</span>
                     </div>
-                    <span class="status-label ${online ? "online" : "offline"}">
-                      ${online ? "Online" : "Offline"}
-                    </span>
+                    <div class="friend-status-right">
+                      ${
+                        online
+                          ? `<button
+                               type="button"
+                               class="latency-pill mono ${latencyTier(friend.latencyMs)}"
+                               data-ping-id="${escapeHtml(friend.endpointId)}"
+                               title="Click to check live latency to ${escapeHtml(friend.username)}"
+                             >${typeof friend.latencyMs === "number" ? `${friend.latencyMs} ms` : "Ping"}</button>`
+                          : `<span class="status-label offline">Offline</span>`
+                      }
+                    </div>
                   </div>
                   <div class="friend-id selectable" title="${escapeHtml(friend.endpointId)}">
                     ${escapeHtml(shortId(friend.endpointId))}
@@ -392,7 +428,29 @@ export function renderDashboard(root, { navigate, rerender }) {
     remoteInput: store.remoteInput,
   });
 
-  const saveQuickStreaming = async (patch) => {
+  // Snap sliding thumbs to the active quality buttons without animating on initial render.
+  root.querySelectorAll(".quick-quality-card .pill-group").forEach((group) => {
+    positionPillThumb(group, true);
+  });
+
+  const updateQualitySummary = () => {
+    const s = store.settings?.streaming;
+    const summaryEl = root.querySelector("#quick-quality-summary");
+    if (summaryEl && s) {
+      summaryEl.textContent = `${s.resolution?.height || 1080}p · ${s.fps || 60} FPS · ${Math.round((s.bitrateKbps || 20000) / 1000)} Mbps`;
+    }
+  };
+
+  const saveQuickStreaming = async (patch, clickedBtn) => {
+    const group = clickedBtn?.closest(".pill-group");
+    const prevActive = group?.querySelector(".pill-btn.active");
+    if (group && clickedBtn && prevActive !== clickedBtn) {
+      prevActive?.classList.remove("active");
+      clickedBtn.classList.add("active");
+      positionPillThumb(group, false);
+    }
+
+    const prevSettings = store.settings;
     const next = {
       ...store.settings,
       streaming: {
@@ -400,10 +458,21 @@ export function renderDashboard(root, { navigate, rerender }) {
         ...patch,
       },
     };
+    store.settings = next;
+    updateQualitySummary();
+
     try {
       store.settings = await api.updateSettings(next);
-      rerender();
+      updateQualitySummary();
     } catch (err) {
+      // Revert visual toggle smoothly if save failed.
+      store.settings = prevSettings;
+      if (group && prevActive && prevActive !== clickedBtn) {
+        clickedBtn.classList.remove("active");
+        prevActive.classList.add("active");
+        positionPillThumb(group, false);
+      }
+      updateQualitySummary();
       showToast(String(err), "error");
     }
   };
@@ -412,20 +481,70 @@ export function renderDashboard(root, { navigate, rerender }) {
     btn.addEventListener("click", () => {
       const width = Number(btn.getAttribute("data-w"));
       const height = Number(btn.getAttribute("data-h"));
-      saveQuickStreaming({ resolution: { width, height } });
+      saveQuickStreaming({ resolution: { width, height } }, btn);
     });
   });
 
   root.querySelectorAll(".q-fps-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      saveQuickStreaming({ fps: Number(btn.getAttribute("data-fps")) });
+      saveQuickStreaming({ fps: Number(btn.getAttribute("data-fps")) }, btn);
     });
   });
 
   root.querySelectorAll(".q-bps-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      saveQuickStreaming({ bitrateKbps: Number(btn.getAttribute("data-bps")) });
+      saveQuickStreaming({ bitrateKbps: Number(btn.getAttribute("data-bps")) }, btn);
     });
+  });
+
+  root.querySelectorAll("[data-ping-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const endpointId = btn.getAttribute("data-ping-id");
+      if (!endpointId) return;
+      btn.disabled = true;
+      const prevText = btn.textContent;
+      btn.textContent = "…";
+      try {
+        const ms = await api.pingFriend(endpointId);
+        if (typeof ms === "number") {
+          btn.textContent = `${ms} ms`;
+          btn.className = `latency-pill mono ${latencyTier(ms)}`;
+          const friend = store.friends.find((f) => f.endpointId === endpointId);
+          if (friend) friend.latencyMs = ms;
+        } else {
+          btn.textContent = prevText;
+          showToast("Peer did not respond to latency check.", "error");
+        }
+      } catch (err) {
+        btn.textContent = prevText;
+        showToast(String(err), "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  root.querySelector("#session-ping-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (!session?.peerEndpointId) return;
+    btn.disabled = true;
+    btn.textContent = "Pinging…";
+    try {
+      const ms = await api.pingFriend(session.peerEndpointId);
+      if (typeof ms === "number") {
+        btn.textContent = `${ms} ms`;
+        btn.className = `badge latency-pill mono ${latencyTier(ms)}`;
+        showToast(`Ping to ${session.peerUsername}: ${ms} ms`, "success");
+      } else {
+        btn.textContent = "Timeout";
+        showToast("Latency check timed out.", "error");
+      }
+    } catch (err) {
+      btn.textContent = "Check Ping";
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   root.querySelectorAll(".chat-copy-btn").forEach((btn) => {

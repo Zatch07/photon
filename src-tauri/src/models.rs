@@ -34,8 +34,15 @@ pub enum PresenceStatus {
 #[serde(rename_all = "camelCase")]
 pub struct Friend {
     pub endpoint_id: String,
+    /// Effective display name (custom `nickname` if set, otherwise `remote_username`).
     pub username: String,
+    #[serde(default)]
+    pub nickname: Option<String>,
+    #[serde(default)]
+    pub remote_username: String,
     pub status: PresenceStatus,
+    #[serde(default)]
+    pub latency_ms: Option<u32>,
     pub added_at: String,
     pub last_seen_at: Option<String>,
     #[serde(default)]

@@ -199,6 +199,7 @@ impl ControlHandler {
                     .set_status(&remote_str, PresenceStatus::Online)
                     .await
                 {
+                    let latency_ms = self.presence.latency_of(&remote_str).await;
                     let _ = self.app.emit(
                         EVENT_PRESENCE_UPDATED,
                         PresenceUpdatePayload {
@@ -206,6 +207,7 @@ impl ControlHandler {
                             status: PresenceStatus::Online,
                             username: None,
                             last_seen_at: Some(now),
+                            latency_ms,
                         },
                     );
                 }
@@ -279,6 +281,10 @@ impl ControlHandler {
                 }
 
                 let friend_record = self.storage.get_friend(&remote_str).ok().flatten();
+                let display_username = friend_record
+                    .as_ref()
+                    .map(|f| f.username.clone())
+                    .unwrap_or_else(|| username.clone());
                 let saved_permissions = friend_record
                     .as_ref()
                     .map(|f| f.default_permissions)
@@ -307,16 +313,16 @@ impl ControlHandler {
                             saved_permissions,
                             &settings.streaming,
                             &settings.excluded_audio_apps,
-                            username.clone(),
+                            display_username.clone(),
                         )
                         .await
                     {
                         Ok(pin) => {
-                            tracing::info!(peer = %remote_str, user = %username, "Auto-accepted trusted friend session");
+                            tracing::info!(peer = %remote_str, user = %display_username, "Auto-accepted trusted friend session");
                             notify(
                                 &self.app,
                                 "Photon — Trusted Friend Connected",
-                                &format!("{username} auto-connected with your saved permissions."),
+                                &format!("{display_username} auto-connected with your saved permissions."),
                             );
                             SessionResponse::Accepted {
                                 session_id: session_id.clone(),
@@ -336,11 +342,11 @@ impl ControlHandler {
                 } else {
                     let rx = self
                         .pending_sessions
-                        .insert(session_id.clone(), username.clone());
+                        .insert(session_id.clone(), display_username.clone());
                     let prompt = IncomingSessionPrompt {
                         session_id: session_id.clone(),
                         peer_endpoint_id: remote_str.clone(),
-                        peer_username: username.clone(),
+                        peer_username: display_username.clone(),
                         requested_mode: requester_mode,
                         suggested_permissions: saved_permissions,
                     };
@@ -349,7 +355,7 @@ impl ControlHandler {
                     notify(
                         &self.app,
                         "Photon — Incoming Session Request",
-                        &format!("{username} wants to connect. Review input permissions in Photon."),
+                        &format!("{display_username} wants to connect. Review input permissions in Photon."),
                     );
 
                     match tokio::time::timeout(SESSION_APPROVAL_TIMEOUT, rx).await {
@@ -369,7 +375,7 @@ impl ControlHandler {
                     let session = ActiveSession {
                         session_id: session_id.clone(),
                         peer_endpoint_id: remote_str,
-                        peer_username: username,
+                        peer_username: display_username,
                         role: my_mode,
                         permissions: *permissions,
                         tunnel_active: false,

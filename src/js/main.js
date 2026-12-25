@@ -174,6 +174,11 @@ async function subscribeBackendEvents() {
       friend.status = payload.status;
       if (payload.username) friend.username = payload.username;
       if (payload.lastSeenAt) friend.lastSeenAt = payload.lastSeenAt;
+      if (typeof payload.latencyMs === "number") {
+        friend.latencyMs = payload.latencyMs;
+      } else if (payload.status === "offline") {
+        friend.latencyMs = null;
+      }
       if (store.route === "dashboard") {
         renderCurrentPage(false);
       }

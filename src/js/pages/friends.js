@@ -60,12 +60,20 @@ export function renderFriends(root, { rerender, updateBadges }) {
                ${incoming
                  .map(
                    (req) => `
-                   <div class="list-item">
+                   <div class="list-item incoming-req-row" data-req-id="${escapeHtml(req.endpointId)}">
                      <div class="list-item-info">
                        <span class="list-item-title">${escapeHtml(req.username)}</span>
                        <span class="list-item-sub mono" title="${escapeHtml(req.endpointId)}">${escapeHtml(shortId(req.endpointId))}</span>
                      </div>
-                     <div class="list-item-actions">
+                     <div class="list-item-actions incoming-req-actions">
+                       <input
+                         class="input input-sm req-alias-input"
+                         type="text"
+                         maxlength="48"
+                         placeholder="Nickname (optional)"
+                         data-id="${escapeHtml(req.endpointId)}"
+                         aria-label="Optional nickname for ${escapeHtml(req.username)}"
+                       />
                        <button class="btn btn-primary btn-sm accept-req-btn" type="button" data-id="${escapeHtml(req.endpointId)}">Accept</button>
                        <button class="btn btn-danger btn-sm reject-req-btn" type="button" data-id="${escapeHtml(req.endpointId)}">Reject</button>
                      </div>
@@ -112,14 +120,28 @@ export function renderFriends(root, { rerender, updateBadges }) {
                ${store.friends
                  .map((friend) => {
                    const p = friend.defaultPermissions || { gamepad: true, mouse: true, keyboard: true };
+                   const sysName =
+                     friend.nickname && friend.remoteUsername && friend.remoteUsername !== friend.nickname
+                       ? `System: ${escapeHtml(friend.remoteUsername)} · `
+                       : "";
                    return `
                    <div class="list-item friend-settings-row" data-friend-id="${escapeHtml(friend.endpointId)}">
                      <div class="friend-settings-top">
                        <div class="list-item-info">
                          <span class="list-item-title">${escapeHtml(friend.username)}</span>
-                         <span class="list-item-sub mono" title="${escapeHtml(friend.endpointId)}">${escapeHtml(shortId(friend.endpointId))}</span>
+                         <span class="list-item-sub mono" title="${escapeHtml(friend.endpointId)}">${sysName}${escapeHtml(shortId(friend.endpointId))}</span>
                        </div>
                        <div class="list-item-actions">
+                         <input
+                           class="input input-sm friend-nick-input"
+                           type="text"
+                           maxlength="48"
+                           value="${escapeHtml(friend.nickname || "")}"
+                           placeholder="${escapeHtml(friend.remoteUsername || "Custom nickname")}"
+                           data-id="${escapeHtml(friend.endpointId)}"
+                           aria-label="Nickname for ${escapeHtml(friend.username)}"
+                         />
+                         <button class="btn btn-secondary btn-sm save-nick-btn" type="button" data-id="${escapeHtml(friend.endpointId)}">Save</button>
                          <button class="btn btn-danger btn-sm remove-friend-btn" type="button" data-id="${escapeHtml(friend.endpointId)}">Remove</button>
                        </div>
                      </div>
@@ -180,8 +202,12 @@ export function renderFriends(root, { rerender, updateBadges }) {
   root.querySelectorAll(".accept-req-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const endpointId = btn.getAttribute("data-id");
+      const aliasInput = btn
+        .closest(".incoming-req-row")
+        ?.querySelector(".req-alias-input");
+      const alias = aliasInput?.value.trim() || null;
       try {
-        await api.acceptFriendRequest(endpointId);
+        await api.acceptFriendRequest(endpointId, alias);
         store.friends = await api.listFriends();
         store.friendRequests = await api.listFriendRequests();
         updateBadges();
@@ -250,6 +276,37 @@ export function renderFriends(root, { rerender, updateBadges }) {
           ? "Trusted Auto-Accept enabled for this friend."
           : "Trusted Auto-Accept disabled."
       );
+    });
+  });
+
+  root.querySelectorAll(".save-nick-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const endpointId = btn.getAttribute("data-id");
+      const input = btn
+        .closest(".friend-settings-row")
+        ?.querySelector(".friend-nick-input");
+      if (!endpointId || !input) return;
+      const nick = input.value.trim();
+      btn.disabled = true;
+      try {
+        const updated = await api.updateFriendNickname(endpointId, nick || null);
+        const idx = store.friends.findIndex((f) => f.endpointId === updated.endpointId);
+        if (idx >= 0) store.friends[idx] = updated;
+        showToast(nick ? `Nickname saved as "${nick}".` : "Nickname cleared (using system name).", "success");
+        rerender();
+      } catch (err) {
+        showToast(String(err), "error");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  root.querySelectorAll(".friend-nick-input").forEach((input) => {
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        input.closest(".friend-settings-row")?.querySelector(".save-nick-btn")?.click();
+      }
     });
   });
 

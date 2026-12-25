@@ -1448,6 +1448,7 @@ select,
 }
 
 .pill-group {
+  position: relative;
   display: inline-flex;
   gap: 4px;
   padding: 3px;
@@ -1456,7 +1457,24 @@ select,
   border-radius: var(--radius-sm);
 }
 
+.pill-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: 0;
+  border-radius: 5px;
+  background: var(--mode-glow);
+  border: 1px solid var(--mode-border);
+  box-shadow: 0 0 12px var(--mode-glow);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  z-index: 0;
+}
+
 .pill-btn {
+  position: relative;
+  z-index: 1;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
@@ -1465,18 +1483,67 @@ select,
   padding: 4px 9px;
   border-radius: 5px;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  transition: color 180ms ease, background-color 140ms ease;
 }
 
 .pill-btn:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.05);
 }
 
 .pill-btn.active {
   color: var(--mode-accent);
+}
+
+.quick-quality-card .pill-btn.active {
+  background: transparent;
+  border-color: transparent;
+}
+
+.friend-perms-row .pill-btn.active {
+  color: var(--mode-accent);
   background: var(--mode-glow);
   border-color: var(--mode-border);
+}
+
+.friend-status-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.latency-pill {
+  border: 1px solid var(--border);
+  background: var(--bg-interactive);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.latency-pill:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--text-primary);
+}
+
+.latency-pill.good {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.latency-pill.ok {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.latency-pill.high {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.1);
 }
 
 /* Per-friend default permissions & Trusted Auto-Accept */
@@ -1490,7 +1557,23 @@ select,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
+}
+
+.incoming-req-actions {
+  flex-wrap: wrap;
+}
+
+.input-sm {
+  padding: 5px 9px;
+  font-size: 12px;
+  height: 30px;
+}
+
+.req-alias-input,
+.friend-nick-input {
+  width: 165px;
 }
 
 .friend-perms-row {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use iroh::Endpoint;
@@ -24,12 +24,14 @@ pub struct PresenceUpdatePayload {
     pub status: PresenceStatus,
     pub username: Option<String>,
     pub last_seen_at: Option<String>,
+    pub latency_ms: Option<u32>,
 }
 
 /// In-memory live presence state for saved friends.
 #[derive(Debug, Default)]
 pub struct PresenceTracker {
     statuses: RwLock<HashMap<String, PresenceStatus>>,
+    latencies: RwLock<HashMap<String, u32>>,
 }
 
 impl PresenceTracker {
@@ -46,27 +48,102 @@ impl PresenceTracker {
             .unwrap_or(PresenceStatus::Offline)
     }
 
+    pub async fn latency_of(&self, endpoint_id: &str) -> Option<u32> {
+        self.latencies.read().await.get(endpoint_id).copied()
+    }
+
     /// Updates a friend's live status; returns `true` if the status changed.
     pub async fn set_status(&self, endpoint_id: &str, next: PresenceStatus) -> bool {
         let mut map = self.statuses.write().await;
         let prev = map.insert(endpoint_id.to_owned(), next);
+        if next == PresenceStatus::Offline {
+            self.latencies.write().await.remove(endpoint_id);
+        }
         prev != Some(next)
+    }
+
+    /// Updates a friend's measured RTT in milliseconds; returns `true` if it changed.
+    pub async fn set_latency(&self, endpoint_id: &str, rtt_ms: u32) -> bool {
+        let mut map = self.latencies.write().await;
+        let prev = map.insert(endpoint_id.to_owned(), rtt_ms);
+        prev != Some(rtt_ms)
     }
 
     pub async fn remove(&self, endpoint_id: &str) {
         self.statuses.write().await.remove(endpoint_id);
+        self.latencies.write().await.remove(endpoint_id);
     }
 
-    /// Applies live status dots onto a list of friends fetched from SQLite.
+    /// Applies live status dots and measured RTT onto a list of friends fetched from SQLite.
     pub async fn apply_to_friends(&self, mut friends: Vec<Friend>) -> Vec<Friend> {
         let map = self.statuses.read().await;
+        let lat_map = self.latencies.read().await;
         for friend in &mut friends {
             friend.status = map
                 .get(&friend.endpoint_id)
                 .copied()
                 .unwrap_or(PresenceStatus::Offline);
+            friend.latency_ms = if friend.status == PresenceStatus::Online {
+                lat_map.get(&friend.endpoint_id).copied()
+            } else {
+                None
+            };
         }
         friends
+    }
+}
+
+/// Measures round-trip latency (ms) to a single saved friend using `PresencePing`/`PresencePong`.
+pub async fn ping_friend_latency(
+    app: &AppHandle,
+    endpoint: &Endpoint,
+    storage: &Storage,
+    presence: &PresenceTracker,
+    endpoint_id: &str,
+) -> Option<u32> {
+    let start = Instant::now();
+    match ping_peer(endpoint, endpoint_id, PRESENCE_TIMEOUT).await {
+        Ok((remote_username, _mode)) => {
+            let rtt_ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
+            let now = Utc::now().to_rfc3339();
+            let display_name = storage
+                .touch_friend_last_seen(endpoint_id, Some(&remote_username))
+                .ok()
+                .flatten()
+                .unwrap_or(remote_username);
+            let _ = presence.set_status(endpoint_id, PresenceStatus::Online).await;
+            let _ = presence.set_latency(endpoint_id, rtt_ms).await;
+            let _ = app.emit(
+                EVENT_PRESENCE_UPDATED,
+                PresenceUpdatePayload {
+                    endpoint_id: endpoint_id.to_owned(),
+                    status: PresenceStatus::Online,
+                    username: Some(display_name),
+                    last_seen_at: Some(now),
+                    latency_ms: Some(rtt_ms),
+                },
+            );
+            Some(rtt_ms)
+        }
+        Err(err) => {
+            tracing::debug!(peer = %endpoint_id, %err, "Presence ping did not reach friend");
+            let changed = presence
+                .set_status(endpoint_id, PresenceStatus::Offline)
+                .await;
+            if changed {
+                let _ = app.emit(
+                    EVENT_PRESENCE_UPDATED,
+                    PresenceUpdatePayload {
+                        endpoint_id: endpoint_id.to_owned(),
+                        status: PresenceStatus::Offline,
+                        username: None,
+                        last_seen_at: None,
+                        latency_ms: None,
+                    },
+                );
+            }
+            None
+        }
     }
 }
 
@@ -94,29 +171,39 @@ pub async fn sweep_presence(
         let ep = endpoint.clone();
         let target = friend.endpoint_id;
         handles.push(tokio::spawn(async move {
+            let start = Instant::now();
             let result = ping_peer(&ep, &target, PRESENCE_TIMEOUT).await;
-            (target, result)
+            let rtt_ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
+            (target, result, rtt_ms)
         }));
     }
 
     for handle in handles {
-        let Ok((endpoint_id, result)) = handle.await else {
+        let Ok((endpoint_id, result, rtt_ms)) = handle.await else {
             continue;
         };
 
         match result {
-            Ok((username, _mode)) => {
+            Ok((remote_username, _mode)) => {
                 let now = Utc::now().to_rfc3339();
-                let _ = storage.touch_friend_last_seen(&endpoint_id, Some(&username));
-                let changed = presence.set_status(&endpoint_id, PresenceStatus::Online).await;
-                if changed {
+                let display_name = storage
+                    .touch_friend_last_seen(&endpoint_id, Some(&remote_username))
+                    .ok()
+                    .flatten()
+                    .unwrap_or(remote_username);
+                let status_changed = presence
+                    .set_status(&endpoint_id, PresenceStatus::Online)
+                    .await;
+                let lat_changed = presence.set_latency(&endpoint_id, rtt_ms).await;
+                if status_changed || lat_changed {
                     let _ = app.emit(
                         EVENT_PRESENCE_UPDATED,
                         PresenceUpdatePayload {
                             endpoint_id,
                             status: PresenceStatus::Online,
-                            username: Some(username),
+                            username: Some(display_name),
                             last_seen_at: Some(now),
+                            latency_ms: Some(rtt_ms),
                         },
                     );
                 }
@@ -134,6 +221,7 @@ pub async fn sweep_presence(
                             status: PresenceStatus::Offline,
                             username: None,
                             last_seen_at: None,
+                            latency_ms: None,
                         },
                     );
                 }

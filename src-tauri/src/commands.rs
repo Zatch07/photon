@@ -14,7 +14,7 @@ use crate::models::{
     SessionRequestOutcome, UpdateCheckResult, UpdateInstallResult,
 };
 use crate::net::control;
-use crate::net::presence::sweep_presence;
+use crate::net::presence::{ping_friend_latency, sweep_presence};
 use crate::net::protocol::SessionResponse;
 use crate::net::start_network;
 use crate::net::tunnel::{
@@ -100,6 +100,28 @@ pub async fn set_mode(state: State<'_, AppState>, mode: AppMode) -> AppResult<Ap
 pub async fn list_friends(state: State<'_, AppState>) -> AppResult<Vec<Friend>> {
     let friends = state.storage.list_friends()?;
     Ok(state.presence.apply_to_friends(friends).await)
+}
+
+/// Measures round-trip latency (ms) to a single saved friend on demand.
+#[tauri::command]
+pub async fn ping_friend(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    endpoint_id: String,
+) -> AppResult<Option<u32>> {
+    if !state.storage.is_friend(&endpoint_id)? {
+        return Err(AppError::InvalidInput(
+            "Only saved friends can be pinged".into(),
+        ));
+    }
+    let ep = state
+        .network
+        .read()
+        .await
+        .as_ref()
+        .map(|h| h.endpoint.clone())
+        .ok_or_else(|| AppError::Internal("P2P endpoint is not ready yet".into()))?;
+    Ok(ping_friend_latency(&app, &ep, &state.storage, &state.presence, &endpoint_id).await)
 }
 
 /// Triggers an immediate presence ping sweep over all saved friends.
@@ -236,13 +258,34 @@ pub async fn retry_friend_request(
     })
 }
 
-/// Accepts a pending friend request, saves the peer permanently, and replies with `FriendAccept`.
+/// Sets or clears a friend's local custom nickname (persists across presence pings).
+#[tauri::command]
+pub async fn update_friend_nickname(
+    state: State<'_, AppState>,
+    endpoint_id: String,
+    nickname: Option<String>,
+) -> AppResult<Friend> {
+    let mut friend = state
+        .storage
+        .update_friend_nickname(&endpoint_id, nickname.as_deref())?;
+    let with_presence = state.presence.apply_to_friends(vec![friend.clone()]).await;
+    if let Some(updated) = with_presence.into_iter().next() {
+        friend = updated;
+    }
+    Ok(friend)
+}
+
+/// Accepts a pending friend request, saves the peer permanently (with optional local nickname),
+/// and replies with `FriendAccept`.
 #[tauri::command]
 pub async fn accept_friend_request(
     state: State<'_, AppState>,
     endpoint_id: String,
+    alias: Option<String>,
 ) -> AppResult<Friend> {
-    let mut friend = state.storage.accept_friend_request(&endpoint_id)?;
+    let mut friend = state
+        .storage
+        .accept_friend_request(&endpoint_id, alias.as_deref())?;
     let identity = state.storage.get_identity()?;
 
     let endpoint = state.network.read().await.as_ref().map(|h| h.endpoint.clone());

@@ -22,15 +22,19 @@ export const api = {
 
   listFriends: () => invoke("list_friends"),
   refreshPresence: () => invoke("refresh_presence"),
+  pingFriend: (endpointId) => invoke("ping_friend", { endpointId }),
   removeFriend: (endpointId) => invoke("remove_friend", { endpointId }),
   updateFriendPermissions: (endpointId, permissions, autoAccept) =>
     invoke("update_friend_permissions", { endpointId, permissions, autoAccept }),
+  updateFriendNickname: (endpointId, nickname) =>
+    invoke("update_friend_nickname", { endpointId, nickname: nickname || null }),
 
   listFriendRequests: () => invoke("list_friend_requests"),
   sendFriendRequest: (endpointId, alias) =>
     invoke("send_friend_request", { endpointId, alias: alias || null }),
   retryFriendRequest: (endpointId) => invoke("retry_friend_request", { endpointId }),
-  acceptFriendRequest: (endpointId) => invoke("accept_friend_request", { endpointId }),
+  acceptFriendRequest: (endpointId, alias) =>
+    invoke("accept_friend_request", { endpointId, alias: alias || null }),
   rejectFriendRequest: (endpointId) => invoke("reject_friend_request", { endpointId }),
 
   getSettings: () => invoke("get_settings"),
