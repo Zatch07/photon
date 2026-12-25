@@ -25,6 +25,22 @@ use crate::models::{InputPermissions, StreamingSettings};
 const MOONLIGHT_ORG_DIR: &str = "Moonlight Game Streaming Project";
 const MOONLIGHT_INI_FILE: &str = "Moonlight.ini";
 
+/// Prevents Windows from opening a visible console window for background CLI tools
+/// (such as `sunshine.exe` or `sc.exe`), while keeping stdout/stderr pipes working.
+/// No-op on macOS and Linux.
+pub fn hide_console_window(cmd: &mut std::process::Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
 enum RunningProcess {
     Sidecar(CommandChild),
     System(std::process::Child),
@@ -175,6 +191,7 @@ impl SidecarManager {
                 tracing::info!(bin = %system_bin.display(), cwd = ?bin_dir, conf = %conf_arg, "Spawning system Sunshine");
                 seed_system_sunshine_creds(&system_bin, &conf_arg, &creds);
                 let mut cmd = std::process::Command::new(&system_bin);
+                hide_console_window(&mut cmd);
                 // Sunshine loads relative assets (e.g. DirectX shaders) from its install directory.
                 if let Some(dir) = bin_dir {
                     cmd.current_dir(dir);
@@ -743,6 +760,7 @@ fn seed_system_sunshine_creds(
     creds: &sunshine::SunshineCredentials,
 ) {
     let mut cmd = std::process::Command::new(bin);
+    hide_console_window(&mut cmd);
     if let Some(dir) = bin.parent().filter(|p| !p.as_os_str().is_empty()) {
         cmd.current_dir(dir);
     }
@@ -767,6 +785,7 @@ fn seed_system_sunshine_creds(
     }
 
     let mut fallback_cmd = std::process::Command::new(bin);
+    hide_console_window(&mut fallback_cmd);
     if let Some(dir) = bin.parent().filter(|p| !p.as_os_str().is_empty()) {
         fallback_cmd.current_dir(dir);
     }

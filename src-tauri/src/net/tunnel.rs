@@ -588,8 +588,9 @@ fn format_port_conflict(proto: &str, port: u16, err: &std::io::Error) -> AppErro
 
 #[cfg(target_os = "windows")]
 pub fn is_sunshine_service_running() -> bool {
-    std::process::Command::new("sc")
-        .args(["query", "SunshineService"])
+    let mut cmd = std::process::Command::new("sc");
+    crate::sidecar::hide_console_window(&mut cmd);
+    cmd.args(["query", "SunshineService"])
         .output()
         .map(|out| {
             let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
@@ -628,7 +629,9 @@ pub fn stop_external_sunshine() -> AppResult<()> {
     #[cfg(target_os = "windows")]
     {
         let elevated_cmd = "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','Stop-Service SunshineService -Force -ErrorAction SilentlyContinue; Set-Service SunshineService -StartupType Manual -ErrorAction SilentlyContinue; Stop-Process -Name sunshine -Force -ErrorAction SilentlyContinue'";
-        let status = std::process::Command::new("powershell")
+        let mut cmd = std::process::Command::new("powershell");
+        crate::sidecar::hide_console_window(&mut cmd);
+        let status = cmd
             .args(["-NoProfile", "-Command", elevated_cmd])
             .status()
             .map_err(|e| AppError::Internal(format!("Failed to launch Windows elevation prompt: {e}")))?;

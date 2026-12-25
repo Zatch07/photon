@@ -158,8 +158,9 @@ fn check_vigembus_windows() -> bool {
     if paths.iter().any(|p| Path::new(p).exists()) {
         return true;
     }
-    std::process::Command::new("sc")
-        .args(["query", "ViGEmBus"])
+    let mut cmd = std::process::Command::new("sc");
+    crate::sidecar::hide_console_window(&mut cmd);
+    cmd.args(["query", "ViGEmBus"])
         .output()
         .map(|out| {
             let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
