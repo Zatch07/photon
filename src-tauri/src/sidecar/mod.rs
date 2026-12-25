@@ -11,7 +11,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tokio::task::AbortHandle;
@@ -21,8 +21,37 @@ use crate::error::{AppError, AppResult};
 use crate::logging::record_process_line;
 use crate::models::{InputPermissions, StreamingSettings};
 
+pub const EVENT_SUNSHINE_STATE: &str = "photon://sunshine-state";
+
 const MOONLIGHT_ORG_DIR: &str = "Moonlight Game Streaming Project";
 const MOONLIGHT_INI_FILE: &str = "Moonlight.ini";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WarmConfig {
+    permissions: InputPermissions,
+    bitrate_kbps: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+    excluded_audio_apps: Vec<String>,
+}
+
+impl WarmConfig {
+    fn from_inputs(
+        permissions: InputPermissions,
+        streaming: &StreamingSettings,
+        excluded_audio_apps: &[String],
+    ) -> Self {
+        Self {
+            permissions,
+            bitrate_kbps: streaming.bitrate_kbps,
+            width: streaming.resolution.width,
+            height: streaming.resolution.height,
+            fps: streaming.fps,
+            excluded_audio_apps: excluded_audio_apps.to_vec(),
+        }
+    }
+}
 
 enum RunningProcess {
     Sidecar(CommandChild),
@@ -59,6 +88,7 @@ pub struct SidecarManager {
     sunshine_child: Mutex<Option<RunningProcess>>,
     moonlight_child: Mutex<Option<RunningProcess>>,
     pairing_task: Mutex<Option<AbortHandle>>,
+    warm_config: Mutex<Option<WarmConfig>>,
     sunshine_lock: tokio::sync::Mutex<()>,
 }
 
@@ -90,47 +120,93 @@ impl SidecarManager {
             .unwrap_or(false)
     }
 
-    /// Configures & spawns Sunshine (prefers system install if bundled sidecar is a stub),
-    /// applies PipeWire audio exclusions, and starts the auto-pairing watcher.
-    pub async fn start_sunshine_host(
+    /// Pre-warms Sunshine in the background when entering Host mode (default permissions all ON)
+    /// so incoming friend sessions connect almost instantaneously. Does NOT mute Windows apps
+    /// while idle — muting only applies once a session is actually accepted.
+    pub async fn prewarm_sunshine_host(
+        &self,
+        app: &AppHandle,
+        streaming: &StreamingSettings,
+        excluded_audio_apps: &[String],
+    ) {
+        let default_perms = InputPermissions {
+            gamepad: true,
+            mouse: true,
+            keyboard: true,
+        };
+        let target_cfg = WarmConfig::from_inputs(default_perms, streaming, excluded_audio_apps);
+
+        let _guard = self.sunshine_lock.lock().await;
+        if self.is_warm_sunshine_reusable(&target_cfg) {
+            let _ = app.emit(EVENT_SUNSHINE_STATE, "warm");
+            return;
+        }
+        if crate::net::tunnel::is_local_port_in_use(47989).await {
+            tracing::debug!("Skipping Sunshine pre-warm because port 47989 is already in use");
+            let _ = app.emit(EVENT_SUNSHINE_STATE, "idle");
+            return;
+        }
+
+        let _ = app.emit(EVENT_SUNSHINE_STATE, "warming");
+        #[cfg(target_os = "linux")]
+        let virtual_sink = if !excluded_audio_apps.is_empty() {
+            Some(crate::audio::PHOTON_VIRTUAL_SINK.to_owned())
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let virtual_sink: Option<String> = None;
+        match self
+            .spawn_sunshine_locked(app, default_perms, streaming, virtual_sink.as_deref())
+            .await
+        {
+            Ok(()) => {
+                if let Ok(mut wc) = self.warm_config.lock() {
+                    *wc = Some(target_cfg);
+                }
+                tracing::info!("Pre-warmed Sunshine host and ready on 127.0.0.1:47989");
+                let _ = app.emit(EVENT_SUNSHINE_STATE, "warm");
+            }
+            Err(err) => {
+                tracing::debug!(%err, "Sunshine pre-warm skipped/failed");
+                let _ = app.emit(EVENT_SUNSHINE_STATE, "idle");
+            }
+        }
+    }
+
+    fn is_warm_sunshine_reusable(&self, target: &WarmConfig) -> bool {
+        let matches = self
+            .warm_config
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .is_some_and(|c| c == *target);
+        if !matches {
+            return false;
+        }
+        if let Ok(mut guard) = self.sunshine_child.lock() {
+            if let Some(proc) = guard.as_mut() {
+                return matches!(proc.try_wait(), Ok(None));
+            }
+        }
+        false
+    }
+
+    async fn spawn_sunshine_locked(
         &self,
         app: &AppHandle,
         permissions: InputPermissions,
         streaming: &StreamingSettings,
-        excluded_audio_apps: &[String],
-        peer_username: String,
-    ) -> AppResult<String> {
-        // Serialize Sunshine restarts so concurrent requests never kill each other mid-boot.
-        let _guard = self.sunshine_lock.lock().await;
-        self.stop_sunshine();
-
-        // Fail immediately if a standalone Sunshine instance already owns port 47989.
-        if crate::net::tunnel::is_local_port_in_use(47989).await {
-            let hint = if crate::net::tunnel::is_sunshine_service_running() {
-                "Stop standalone SunshineService first (Admin PowerShell: Stop-Service SunshineService -Force; Set-Service SunshineService -StartupType Manual)."
-            } else if cfg!(windows) {
-                "Close the other running Sunshine instance before hosting with Photon."
-            } else {
-                "Stop the other running Sunshine instance (e.g. systemctl --user stop sunshine) before hosting with Photon."
-            };
-            return Err(AppError::Conflict(format!(
-                "Port 47989 is already in use on this PC. {hint}"
-            )));
-        }
-
+        virtual_sink: Option<&str>,
+    ) -> AppResult<()> {
         let runtime_dir = app
             .path()
             .app_data_dir()
             .map_err(|e| AppError::Internal(format!("Failed to resolve app data dir: {e}")))?
             .join("sunshine");
 
-        let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps);
-        let (conf_path, creds) = sunshine::prepare_sunshine_files(
-            &runtime_dir,
-            permissions,
-            streaming,
-            virtual_sink.as_deref(),
-        )?;
+        let (conf_path, creds) =
+            sunshine::prepare_sunshine_files(&runtime_dir, permissions, streaming, virtual_sink)?;
 
         let conf_arg = conf_path.to_string_lossy().to_string();
         let proc = if let Some(system_bin) = deps::find_sunshine() {
@@ -177,8 +253,6 @@ impl SidecarManager {
         let started_at = Instant::now();
         tracing::info!(pid, "Started Sunshine bound to 127.0.0.1; waiting for port 47989");
 
-        // Block reply until Sunshine actually accepts connections on 127.0.0.1:47989
-        // so the Client's moonlight pair never races a 25-30s NVENC cold boot.
         if let Err(err) = self.wait_for_sunshine_ready(Duration::from_secs(60)).await {
             tracing::error!(%err, elapsed_s = started_at.elapsed().as_secs(), "Sunshine did not become ready");
             self.stop_sunshine();
@@ -188,6 +262,83 @@ impl SidecarManager {
             elapsed_s = started_at.elapsed().as_secs(),
             "Sunshine is ready and accepting connections on 127.0.0.1:47989"
         );
+        Ok(())
+    }
+
+    /// Configures & spawns Sunshine (reusing pre-warmed instance immediately when config matches),
+    /// applies per-app audio muting/exclusion, and starts the auto-pairing watcher.
+    pub async fn start_sunshine_host(
+        &self,
+        app: &AppHandle,
+        permissions: InputPermissions,
+        streaming: &StreamingSettings,
+        excluded_audio_apps: &[String],
+        peer_username: String,
+    ) -> AppResult<String> {
+        let requested_cfg =
+            WarmConfig::from_inputs(permissions, streaming, excluded_audio_apps);
+
+        // Serialize Sunshine restarts so concurrent requests never kill each other mid-boot.
+        let _guard = self.sunshine_lock.lock().await;
+
+        let runtime_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Internal(format!("Failed to resolve app data dir: {e}")))?
+            .join("sunshine");
+
+        // Apply per-app audio muting / PipeWire loopback now that a session is actually accepted.
+        let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps);
+
+        let reused = self.is_warm_sunshine_reusable(&requested_cfg)
+            && crate::net::tunnel::is_local_port_in_use(47989).await;
+
+        let creds = if reused {
+            tracing::info!("Reusing pre-warmed Sunshine instance (0s startup wait)");
+            let (_, creds) = sunshine::prepare_sunshine_files(
+                &runtime_dir,
+                permissions,
+                streaming,
+                virtual_sink.as_deref(),
+            )?;
+            creds
+        } else {
+            self.stop_sunshine();
+            // Fail immediately if a standalone Sunshine instance already owns port 47989.
+            if crate::net::tunnel::is_local_port_in_use(47989).await {
+                let hint = if crate::net::tunnel::is_sunshine_service_running() {
+                    "Stop standalone SunshineService first (Admin PowerShell: Stop-Service SunshineService -Force; Set-Service SunshineService -StartupType Manual)."
+                } else if cfg!(windows) {
+                    "Close the other running Sunshine instance before hosting with Photon."
+                } else {
+                    "Stop the other running Sunshine instance (e.g. systemctl --user stop sunshine) before hosting with Photon."
+                };
+                return Err(AppError::Conflict(format!(
+                    "Port 47989 is already in use on this PC. {hint}"
+                )));
+            }
+            let _ = app.emit(EVENT_SUNSHINE_STATE, "warming");
+            self.spawn_sunshine_locked(app, permissions, streaming, virtual_sink.as_deref())
+                .await?;
+            if let Ok(mut wc) = self.warm_config.lock() {
+                *wc = Some(requested_cfg);
+            }
+            let _ = app.emit(EVENT_SUNSHINE_STATE, "warm");
+            let (_, creds) = sunshine::prepare_sunshine_files(
+                &runtime_dir,
+                permissions,
+                streaming,
+                virtual_sink.as_deref(),
+            )?;
+            creds
+        };
+
+        // Cancel any previous pairing watcher before starting a fresh one.
+        if let Ok(mut task) = self.pairing_task.lock() {
+            if let Some(handle) = task.take() {
+                handle.abort();
+            }
+        }
 
         let pin = sunshine::generate_pairing_pin();
         let pin_for_task = pin.clone();
@@ -211,8 +362,8 @@ impl SidecarManager {
         Ok(pin)
     }
 
-    /// Pairs (when a one-time PIN is provided) and launches Moonlight targeting `127.0.0.1`
-    /// inside an isolated per-friend portable profile directory (`portable.dat`).
+    /// Streams directly when the friend's isolated `portable.dat` profile is already paired
+    /// (with automatic self-healing re-pair fallback if the Host cert changed), or pairs first.
     pub async fn start_moonlight_client(
         &self,
         app: &AppHandle,
@@ -232,35 +383,47 @@ impl SidecarManager {
                 "Spawning system Moonlight in isolated profile"
             );
 
-            if let Some(pin) = pairing_pin.filter(|p| !p.trim().is_empty()) {
-                // Clear stale host records in this friend's isolated profile (keeping uniqueid/client cert)
-                // so host reinstalls or Sunshine name changes never trigger "unexpected PC" or "already paired".
-                clear_moonlight_hosts(&profile_dir);
-                run_moonlight_pair_with_retries(&system_bin, &profile_dir, pin.trim()).await?;
-            }
-
-            tracing::info!(args = ?stream_args, "Running moonlight stream");
-            let mut child = std::process::Command::new(&system_bin)
-                .current_dir(&profile_dir)
-                .args(&stream_args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| AppError::Internal(format!("Failed to start Moonlight: {e}")))?;
-            pipe_std_child_logs(&mut child, "moonlight");
-            RunningProcess::System(child)
-        } else if has_real_bundled_sidecar("moonlight") {
-            if let Some(pin) = pairing_pin.filter(|p| !p.trim().is_empty()) {
-                clear_moonlight_hosts(&profile_dir);
-                let pair_args = moonlight::pair_args(pin.trim());
-                let _ = app
-                    .shell()
-                    .sidecar("moonlight")
-                    .map_err(|e| AppError::Internal(format!("Moonlight sidecar unavailable: {e}")))?
+            let already_paired = profile_has_paired_cert(&profile_dir);
+            if already_paired {
+                tracing::info!("Friend profile is already paired; skipping moonlight pair for fast connect");
+                let child = launch_stream_with_repair_fallback(
+                    &system_bin,
+                    &profile_dir,
+                    &stream_args,
+                    pairing_pin,
+                )
+                .await?;
+                RunningProcess::System(child)
+            } else {
+                if let Some(pin) = pairing_pin.filter(|p| !p.trim().is_empty()) {
+                    clear_moonlight_hosts(&profile_dir);
+                    run_moonlight_pair_with_retries(&system_bin, &profile_dir, pin.trim()).await?;
+                }
+                tracing::info!(args = ?stream_args, "Running moonlight stream");
+                let mut child = std::process::Command::new(&system_bin)
                     .current_dir(&profile_dir)
-                    .args(pair_args)
-                    .output()
-                    .await;
+                    .args(&stream_args)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| AppError::Internal(format!("Failed to start Moonlight: {e}")))?;
+                pipe_std_child_logs(&mut child, "moonlight");
+                RunningProcess::System(child)
+            }
+        } else if has_real_bundled_sidecar("moonlight") {
+            if !profile_has_paired_cert(&profile_dir) {
+                if let Some(pin) = pairing_pin.filter(|p| !p.trim().is_empty()) {
+                    clear_moonlight_hosts(&profile_dir);
+                    let pair_args = moonlight::pair_args(pin.trim());
+                    let _ = app
+                        .shell()
+                        .sidecar("moonlight")
+                        .map_err(|e| AppError::Internal(format!("Moonlight sidecar unavailable: {e}")))?
+                        .current_dir(&profile_dir)
+                        .args(pair_args)
+                        .output()
+                        .await;
+                }
             }
             let (rx, child) = app
                 .shell()
@@ -302,7 +465,10 @@ impl SidecarManager {
                 }
             }
         }
-        // Always restore any Windows app audio sessions Photon muted for this Host session.
+        if let Ok(mut wc) = self.warm_config.lock() {
+            *wc = None;
+        }
+        // Always restore any Windows app audio sessions / PipeWire graph Photon modified for this Host session.
         audio::restore_capture_exclusions();
     }
 
@@ -434,15 +600,112 @@ fn profile_has_paired_cert(profile_dir: &Path) -> bool {
 
 fn is_pair_error_line(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
-    lower.contains("request failed:")
-        || lower.contains("operationcancelederror")
-        || lower.contains("already exists")
+    // Ignore benign mDNS/LAN background serverinfo probes (e.g. unreachable 192.168.x.x / IPv6).
+    // Treating those as pairing failures killed successful pairings mid-handshake (causing 401/409).
+    if lower.contains("serverinfo") || lower.contains("aborting timed out request") {
+        return false;
+    }
+    lower.contains("\"pair\" request failed")
+        || lower.contains("request failed: 409")
+        || lower.contains("a pairing session with this uniqueid already exists")
+        || lower.contains("certificate verification failed")
         || lower.contains("failed to connect")
         || lower.contains("pairing failed")
         || lower.contains("incorrect pin")
         || lower.contains("found unexpected pc")
         || lower.contains("not been paired")
-        || lower.contains("pair state:") && lower.contains("failed")
+        || (lower.contains("pair state:") && lower.contains("failed"))
+}
+
+fn is_stream_needs_repair_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("serverinfo") {
+        return false;
+    }
+    lower.contains("not been paired")
+        || lower.contains("found unexpected pc")
+        || lower.contains("certificate verification failed")
+        || lower.contains("not authorized")
+}
+
+/// Launches `moonlight stream` directly for an already-paired friend profile and monitors
+/// the first few seconds for stale-cert/unpaired messages; automatically re-pairs if needed.
+async fn launch_stream_with_repair_fallback(
+    moonlight_bin: &Path,
+    profile_dir: &Path,
+    stream_args: &[String],
+    pairing_pin: Option<&str>,
+) -> AppResult<std::process::Child> {
+    let needs_repair = Arc::new(AtomicBool::new(false));
+    tracing::info!(args = ?stream_args, "Running moonlight stream (fast path)");
+    let mut child = std::process::Command::new(moonlight_bin)
+        .current_dir(profile_dir)
+        .args(stream_args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| AppError::Internal(format!("Failed to start Moonlight: {e}")))?;
+
+    pipe_stream_watch_logs(&mut child, Arc::clone(&needs_repair));
+
+    // Watch the opening handshake briefly so stale certs self-heal automatically.
+    let watch_deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < watch_deadline {
+        if needs_repair.load(Ordering::Relaxed) {
+            break;
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    if needs_repair.load(Ordering::Relaxed) {
+        let Some(pin) = pairing_pin.filter(|p| !p.trim().is_empty()) else {
+            return Ok(child);
+        };
+        tracing::warn!("Cached Moonlight pairing rejected by Host; auto re-pairing now");
+        let _ = child.kill();
+        let _ = child.wait();
+        clear_moonlight_hosts(profile_dir);
+        run_moonlight_pair_with_retries(moonlight_bin, profile_dir, pin.trim()).await?;
+
+        let mut retry_child = std::process::Command::new(moonlight_bin)
+            .current_dir(profile_dir)
+            .args(stream_args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| AppError::Internal(format!("Failed to start Moonlight: {e}")))?;
+        pipe_std_child_logs(&mut retry_child, "moonlight");
+        return Ok(retry_child);
+    }
+
+    Ok(child)
+}
+
+fn pipe_stream_watch_logs(child: &mut std::process::Child, needs_repair: Arc<AtomicBool>) {
+    if let Some(stdout) = child.stdout.take() {
+        let flag = Arc::clone(&needs_repair);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                record_process_line("moonlight", "INFO", &line);
+                if is_stream_needs_repair_line(&line) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+    if let Some(stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                record_process_line("moonlight", "WARN", &line);
+                if is_stream_needs_repair_line(&line) {
+                    needs_repair.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    }
 }
 
 /// Runs `moonlight pair 127.0.0.1 --pin <pin>` in the isolated profile, watches
@@ -476,9 +739,9 @@ async fn run_moonlight_pair_with_retries(
 
         while Instant::now() < deadline {
             if profile_has_paired_cert(profile_dir) {
-                // Let Qt finish flushing Moonlight.ini and clearing [hostsbackup],
+                // Let Qt finish flushing Moonlight.ini and Sunshine finish saving sunshine_state.json,
                 // then close the blocking "Pairing completed successfully" OK dialog.
-                tokio::time::sleep(Duration::from_millis(650)).await;
+                tokio::time::sleep(Duration::from_millis(1200)).await;
                 let _ = child.kill();
                 let _ = child.wait();
                 paired = true;
@@ -676,4 +939,28 @@ fn pipe_sidecar_logs(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_pair_error_line;
+
+    #[test]
+    fn ignores_benign_serverinfo_timeouts_during_pairing() {
+        assert!(!is_pair_error_line(
+            r#"00:00:07 - Qt Warning: "serverinfo" request failed with error: QNetworkReply::OperationCanceledError"#
+        ));
+        assert!(!is_pair_error_line(
+            r#"00:00:07 - Qt Warning: Aborting timed out request for "http://192.168.29.59:47989/serverinfo?uniqueid=0123456789ABCDEF""#
+        ));
+        assert!(is_pair_error_line(
+            r#"00:00:00 - Qt Warning: Request failed: 409 "A pairing session with this uniqueid already exists""#
+        ));
+        assert!(is_pair_error_line(
+            r#"00:00:45 - Qt Warning: "pair" request failed with error: QNetworkReply::OperationCanceledError"#
+        ));
+        assert!(is_pair_error_line(
+            "GeForce Experience returned error: The client is not authorized. Certificate verification failed. (Error 401)"
+        ));
+    }
 }

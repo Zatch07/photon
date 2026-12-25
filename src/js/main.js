@@ -223,6 +223,13 @@ async function subscribeBackendEvents() {
     showToast(`Sidecar warning: ${message}`, "error");
   });
 
+  await listenEvent("photon://sunshine-state", (state) => {
+    store.sunshineState = state || "idle";
+    if (store.route === "dashboard") {
+      renderCurrentPage(false);
+    }
+  });
+
   await listenEvent("photon://log", (entry) => {
     store.logs.push(entry);
     if (store.logs.length > 500) store.logs.shift();

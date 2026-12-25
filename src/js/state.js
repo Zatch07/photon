@@ -20,6 +20,7 @@ export const store = {
   audioApps: [],
   activeSession: null,
   portConflict: null,
+  sunshineState: "idle",
   updateInfo: null,
   logs: [],
   logFilePath: null,
