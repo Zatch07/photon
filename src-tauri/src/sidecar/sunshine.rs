@@ -119,7 +119,57 @@ pub fn prepare_sunshine_files(
     );
     std::fs::write(&conf_path, conf)?;
 
+    // Sunshine 2026 rejects clients whose X.509 cert appears more than once in `sunshine_state.json`
+    // ("Client certificate identity is not enabled" -> Error 401). Deduplicate automatically.
+    deduplicate_sunshine_state(&state_path);
+
     Ok((conf_path, creds))
+}
+
+/// Removes duplicate client certificates from `sunshine_state.json` (keeping the newest entry
+/// per unique certificate) so Sunshine's `is_client_enabled()` check never rejects a paired peer.
+pub fn deduplicate_sunshine_state(state_path: &Path) {
+    let Ok(raw) = std::fs::read_to_string(state_path) else {
+        return;
+    };
+    let Some(updated) = deduplicate_state_json(&raw) else {
+        return;
+    };
+    if let Err(err) = std::fs::write(state_path, updated) {
+        tracing::warn!(%err, path = %state_path.display(), "Failed to write deduplicated sunshine_state.json");
+    }
+}
+
+fn deduplicate_state_json(raw: &str) -> Option<String> {
+    let mut doc: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let devices = doc.pointer_mut("/root/named_devices")?.as_array_mut()?;
+    let orig_len = devices.len();
+    if orig_len <= 1 {
+        return None;
+    }
+
+    // Iterate from newest -> oldest, keeping the most recent entry per normalized cert PEM.
+    let mut seen = std::collections::HashSet::new();
+    let mut kept_rev = Vec::with_capacity(orig_len);
+    for entry in devices.drain(..).rev() {
+        let cert_key = entry
+            .get("cert")
+            .and_then(|v| v.as_str())
+            .map(|s| s.chars().filter(|c| !c.is_whitespace()).collect::<String>())
+            .unwrap_or_default();
+        if cert_key.is_empty() || seen.insert(cert_key) {
+            kept_rev.push(entry);
+        }
+    }
+    kept_rev.reverse();
+    let removed = orig_len.saturating_sub(kept_rev.len());
+    *devices = kept_rev;
+
+    if removed == 0 {
+        return None;
+    }
+    tracing::info!(removed, remaining = devices.len(), "Removed duplicate client certificates from sunshine_state.json");
+    serde_json::to_string_pretty(&doc).ok()
 }
 
 /// Ensures Sunshine has local API credentials set (`sunshine <conf> --creds` / `sunshine creds <user> <pass>`).
@@ -345,5 +395,31 @@ fn bool_flag(enabled: bool) -> &'static str {
         "enabled"
     } else {
         "disabled"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deduplicate_state_json;
+
+    #[test]
+    fn deduplicates_repeated_client_certs_keeping_newest() {
+        let raw = r#"{
+            "root": {
+                "uniqueid": "HOST-UUID",
+                "named_devices": [
+                    { "name": "Old", "cert": "CERT_A\nLINE2", "uuid": "1", "enabled": "true" },
+                    { "name": "FriendB", "cert": "CERT_B", "uuid": "2", "enabled": "true" },
+                    { "name": "New", "cert": "CERT_A\r\nLINE2", "uuid": "3", "enabled": "true" }
+                ]
+            }
+        }"#;
+        let out = deduplicate_state_json(raw).expect("should deduplicate");
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let list = parsed.pointer("/root/named_devices").unwrap().as_array().unwrap();
+        assert_eq!(parsed.pointer("/root/uniqueid").unwrap(), "HOST-UUID");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["uuid"], "2");
+        assert_eq!(list[1]["uuid"], "3");
     }
 }
