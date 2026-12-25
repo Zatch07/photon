@@ -282,8 +282,14 @@ pub async fn auto_approve_pairing(
                                 pairing_id = %pending.id,
                                 address = ?pending.address,
                                 peer = %client_name,
-                                "Detected pending Moonlight pairing; submitting PIN"
+                                "Detected pending Moonlight pairing; clearing stale entries and submitting PIN"
                             );
+                            // Sunshine 2026.914 appends a duplicate entry in memory when re-pairing
+                            // an existing client and then rejects that cert 145ms later with Error 401
+                            // ("Client certificate identity is not enabled"). Unpair matching entries
+                            // via the live API BEFORE calling POST /api/pin.
+                            unpair_existing_by_name(&get_http, &creds, &client_name).await;
+
                             let body = serde_json::json!({
                                 "pairing_id": pending.id,
                                 "pin": pin,
@@ -345,6 +351,67 @@ fn log_dedup_err(last_err: &mut Option<String>, msg: String) {
     if last_err.as_deref() != Some(msg.as_str()) {
         tracing::warn!(detail = %msg, "Sunshine /api/pin watcher error");
         *last_err = Some(msg);
+    }
+}
+
+/// Removes any already-paired Sunshine entries matching `client_name` via the live
+/// `/api/clients/list` + `/api/clients/unpair` API before submitting a new pairing PIN.
+async fn unpair_existing_by_name(
+    http: &reqwest::Client,
+    creds: &SunshineCredentials,
+    client_name: &str,
+) {
+    let list_url = format!("{SUNSHINE_API_URL}/api/clients/list");
+    let unpair_url = format!("{SUNSHINE_API_URL}/api/clients/unpair");
+
+    let Ok(resp) = http
+        .get(&list_url)
+        .basic_auth(&creds.username, Some(&creds.password))
+        .send()
+        .await
+    else {
+        return;
+    };
+    if !resp.status().is_success() {
+        return;
+    }
+    let Ok(json) = resp.json::<serde_json::Value>().await else {
+        return;
+    };
+    let Some(clients) = json.get("named_certs").and_then(|v| v.as_array()) else {
+        return;
+    };
+
+    let target = client_name.trim().to_ascii_lowercase();
+    for entry in clients {
+        let name = entry
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let Some(uuid) = entry.get("uuid").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if name == target && !uuid.is_empty() {
+            match http
+                .post(&unpair_url)
+                .basic_auth(&creds.username, Some(&creds.password))
+                .json(&serde_json::json!({ "uuid": uuid }))
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    tracing::info!(peer = %client_name, uuid = %uuid, "Unpaired stale Sunshine entry before re-pairing");
+                }
+                Ok(r) => {
+                    tracing::warn!(status = %r.status(), uuid = %uuid, "Sunshine /api/clients/unpair returned error");
+                }
+                Err(err) => {
+                    tracing::warn!(%err, uuid = %uuid, "Sunshine /api/clients/unpair request failed");
+                }
+            }
+        }
     }
 }
 
