@@ -342,12 +342,18 @@ pub async fn send_session_request(
     let identity = state.storage.get_identity()?;
     let my_mode = *state.mode.read().await;
 
+    // Only Clients can initiate session requests; Hosts wait for incoming requests
+    // and choose Gamepad / Mouse / Keyboard permissions when accepting.
+    if my_mode != AppMode::Client {
+        return Err(AppError::InvalidInput(
+            "Switch to Client mode to connect to a host. In Host mode, wait for friends to send you a request.".into(),
+        ));
+    }
+
     // Pre-flight check BEFORE bothering the Host: stop any leftover Photon-managed
     // Sunshine and verify local 127.0.0.1 tunnel ports are free.
-    if my_mode == AppMode::Client {
-        state.sidecars.stop_sunshine();
-        preflight_client_ports().await?;
-    }
+    state.sidecars.stop_sunshine();
+    preflight_client_ports().await?;
 
     let session_id = generate_session_id();
     let peer_username = state
@@ -453,38 +459,42 @@ pub async fn respond_session_request(
     };
 
     let response = if accepted {
-        let mut pairing_pin = None;
         let mode = *state.mode.read().await;
-        if mode == AppMode::Host {
-            let settings = state.storage.get_settings()?;
-            match state
-                .sidecars
-                .start_sunshine_host(
-                    &app,
-                    permissions,
-                    &settings.streaming,
-                    &settings.excluded_audio_apps,
-                    peer_name,
-                )
-                .await
-            {
-                Ok(pin) => pairing_pin = Some(pin),
-                Err(err) => {
-                    tracing::error!(%err, "Sunshine failed to launch; declining session cleanly");
-                    let _ = app.emit("photon://sidecar-warning", err.to_string());
-                    let decline = SessionResponse::Declined {
-                        session_id: session_id.clone(),
-                        reason: Some(format!("Host failed to start Sunshine: {err}")),
-                    };
-                    let _ = tx.send(decline);
-                    return Err(err);
-                }
-            }
+        if mode != AppMode::Host {
+            let decline = SessionResponse::Declined {
+                session_id: session_id.clone(),
+                reason: Some("Host is no longer in Host mode.".into()),
+            };
+            let _ = tx.send(decline);
+            return Err(AppError::InvalidInput(
+                "Only Host mode can accept incoming sessions and assign input permissions.".into(),
+            ));
         }
 
-        if mode != AppMode::Host {
-            tracing::warn!("Accept clicked while not in Host mode; no pairing PIN generated");
-        }
+        let settings = state.storage.get_settings()?;
+        let pairing_pin = match state
+            .sidecars
+            .start_sunshine_host(
+                &app,
+                permissions,
+                &settings.streaming,
+                &settings.excluded_audio_apps,
+                peer_name,
+            )
+            .await
+        {
+            Ok(pin) => Some(pin),
+            Err(err) => {
+                tracing::error!(%err, "Sunshine failed to launch; declining session cleanly");
+                let _ = app.emit("photon://sidecar-warning", err.to_string());
+                let decline = SessionResponse::Declined {
+                    session_id: session_id.clone(),
+                    reason: Some(format!("Host failed to start Sunshine: {err}")),
+                };
+                let _ = tx.send(decline);
+                return Err(err);
+            }
+        };
 
         SessionResponse::Accepted {
             session_id: session_id.clone(),

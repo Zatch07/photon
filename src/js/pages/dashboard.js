@@ -14,7 +14,6 @@ const USERS_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
  */
 export function renderDashboard(root, { navigate, rerender }) {
   const isHost = store.mode === "host";
-  const actionLabel = isHost ? "Invite to Stream" : "Request Session";
   const session = store.activeSession;
   const onlineCount = store.friends.filter((f) => f.status === "online").length;
 
@@ -94,7 +93,16 @@ export function renderDashboard(root, { navigate, rerender }) {
           ${store.friends
             .map((friend) => {
               const online = friend.status === "online";
-              const disabled = !online || Boolean(session);
+              const canRequest = !isHost && online && !session;
+              const label = session
+                ? "Session active"
+                : isHost
+                  ? online
+                    ? "Waiting for request"
+                    : "Offline"
+                  : online
+                    ? "Request Session"
+                    : "Offline";
               return `
                 <article class="friend-card" data-endpoint-id="${escapeHtml(friend.endpointId)}">
                   <div class="friend-card-top">
@@ -110,12 +118,12 @@ export function renderDashboard(root, { navigate, rerender }) {
                     ${escapeHtml(shortId(friend.endpointId))}
                   </div>
                   <button
-                    class="btn ${!disabled ? "btn-primary" : "btn-secondary"} btn-sm session-btn"
+                    class="btn ${canRequest ? "btn-primary" : "btn-secondary"} btn-sm session-btn"
                     type="button"
                     data-endpoint-id="${escapeHtml(friend.endpointId)}"
-                    ${disabled ? "disabled" : ""}
+                    ${canRequest ? "" : "disabled"}
                   >
-                    ${session ? "Session active" : online ? actionLabel : "Offline"}
+                    ${label}
                   </button>
                 </article>
               `;

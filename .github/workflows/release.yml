@@ -115,8 +115,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.11' }}
-          name: "Photon ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.11' }}"
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.12' }}
+          name: "Photon ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.12' }}"
           body: |
             ### Installers (download for your OS)
             - **Windows:** `Photon_*_x64-setup.exe` *(NSIS installer — prompts to install Sunshine & Moonlight via winget)* or `.msi`
@@ -193,5 +193,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.11' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.12' }}
           files: packaging/arch/*.pkg.tar.zst

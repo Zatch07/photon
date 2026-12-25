@@ -239,6 +239,35 @@ impl ControlHandler {
                     return Err(b"endpoint-id-mismatch");
                 }
 
+                // Enforce one-way Client -> Host requests: only Hosts receive the approval
+                // modal (with Gamepad / Mouse / Keyboard toggles).
+                if *self.mode.read().await != AppMode::Host {
+                    return Ok(Some(ControlMessage::SessionResponse(
+                        SessionResponse::Declined {
+                            session_id,
+                            reason: Some(format!(
+                                "{} is in Client mode and is not hosting right now.",
+                                self.storage
+                                    .get_identity()
+                                    .map(|i| i.username)
+                                    .unwrap_or_else(|_| "Peer".into())
+                            )),
+                        },
+                    )));
+                }
+
+                if requester_mode != AppMode::Client {
+                    return Ok(Some(ControlMessage::SessionResponse(
+                        SessionResponse::Declined {
+                            session_id,
+                            reason: Some(
+                                "Only friends in Client mode can request a streaming session."
+                                    .into(),
+                            ),
+                        },
+                    )));
+                }
+
                 // Decline cleanly if already inside an active streaming session.
                 if self.active_session.read().await.is_some() {
                     return Ok(Some(ControlMessage::SessionResponse(
