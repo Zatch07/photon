@@ -10,12 +10,10 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-use std::time::Duration;
-#[cfg(target_os = "windows")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use chrono::Utc;
 use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler},
@@ -27,17 +25,26 @@ use tokio::sync::RwLock;
 use tokio::task::AbortHandle;
 
 use crate::error::{AppError, AppResult};
-use crate::models::InputActivityPayload;
+use crate::models::{ChatMessagePayload, ConnectionTelemetry, InputActivityPayload};
 use crate::net::TUNNEL_ALPN;
 use crate::state::ActiveSession;
 use crate::storage::Storage;
 
 pub const EVENT_SESSION_STATE: &str = "photon://session-state";
 pub const EVENT_REMOTE_INPUT: &str = "photon://remote-input";
+pub const EVENT_TELEMETRY: &str = "photon://telemetry";
+pub const EVENT_CHAT_MESSAGE: &str = "photon://chat-message";
 
 /// Reserved QUIC datagram port tag used for boolean-only Client -> Host input activity.
 /// Disjoint from all Sunshine UDP ports; never forwarded to localhost sockets.
 pub const INPUT_ACTIVITY_PORT: u16 = 0xFFFF;
+
+/// Reserved QUIC datagram port tag used for encrypted quick chat / clipboard share.
+/// Disjoint from all Sunshine UDP ports; never forwarded to localhost sockets.
+pub const CHAT_MESSAGE_PORT: u16 = 0xFFFE;
+
+/// Keeps quick chat frames safely below QUIC path MTU datagram limits.
+pub const MAX_CHAT_TEXT_BYTES: usize = 512;
 
 const INPUT_FLAG_MOUSE: u8 = 1 << 0;
 const INPUT_FLAG_KEYBOARD: u8 = 1 << 1;
@@ -111,12 +118,143 @@ pub fn decode_input_activity(payload: &[u8]) -> Option<InputActivityPayload> {
     })
 }
 
+/// Encodes a bounded UTF-8 quick chat message into a `CHAT_MESSAGE_PORT` datagram.
+pub fn encode_chat_datagram(text: &str) -> AppResult<Bytes> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("Message cannot be empty".into()));
+    }
+    if trimmed.len() > MAX_CHAT_TEXT_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "Message exceeds {MAX_CHAT_TEXT_BYTES} byte limit for instant QUIC delivery"
+        )));
+    }
+    Ok(encode_udp_datagram(CHAT_MESSAGE_PORT, trimmed.as_bytes()))
+}
+
+/// Decodes a `CHAT_MESSAGE_PORT` datagram back into validated UTF-8 text.
+pub fn decode_chat_datagram(payload: &[u8]) -> Option<String> {
+    if payload.is_empty() || payload.len() > MAX_CHAT_TEXT_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(payload).ok()?.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_owned())
+    }
+}
+
+/// Sends a chat datagram directly over an active Host or Client QUIC connection.
+pub fn send_chat_on_connection(connection: &Connection, text: &str) -> AppResult<()> {
+    let frame = encode_chat_datagram(text)?;
+    if let Some(max_sz) = connection.max_datagram_size() {
+        if frame.len() > max_sz {
+            return Err(AppError::InvalidInput(
+                "Message is too large for the current QUIC path MTU".into(),
+            ));
+        }
+    }
+    connection
+        .send_datagram(frame)
+        .map_err(|e| AppError::Internal(format!("Failed to send chat message: {e}")))
+}
+
+/// Builds a `ChatMessagePayload` for emitting to the frontend.
+pub fn make_chat_payload(sender: String, text: String, from_self: bool) -> ChatMessagePayload {
+    let ts = Utc::now().timestamp_millis();
+    let id = format!("{ts}-{}-{}", if from_self { "tx" } else { "rx" }, text.len());
+    ChatMessagePayload {
+        id,
+        sender,
+        text,
+        timestamp_ms: ts,
+        from_self,
+    }
+}
+
+/// Samples live `iroh` path type (`direct` / `relay`), RTT, and throughput every second.
+fn spawn_telemetry_reporter(app: AppHandle, connection: Connection) -> AbortHandle {
+    tokio::spawn(async move {
+        let mut prev_tx = connection.stats().udp_tx.bytes;
+        let mut prev_rx = connection.stats().udp_rx.bytes;
+        let mut prev_at = Instant::now();
+
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let now = Instant::now();
+            let elapsed = now.duration_since(prev_at).as_secs_f32().max(0.1);
+            let stats = connection.stats();
+            let tx_bytes = stats.udp_tx.bytes;
+            let rx_bytes = stats.udp_rx.bytes;
+            let tx_mbps = ((tx_bytes.saturating_sub(prev_tx)) as f32 * 8.0) / elapsed / 1_000_000.0;
+            let rx_mbps = ((rx_bytes.saturating_sub(prev_rx)) as f32 * 8.0) / elapsed / 1_000_000.0;
+            prev_tx = tx_bytes;
+            prev_rx = rx_bytes;
+            prev_at = now;
+
+            let paths = connection.paths();
+            let selected = paths
+                .iter()
+                .find(|p| p.is_selected())
+                .or_else(|| paths.iter().next());
+
+            let (path_kind, rtt_ms, relay_url) = match selected {
+                Some(p) => {
+                    let kind = if p.is_ip() {
+                        "direct"
+                    } else if p.is_relay() {
+                        "relay"
+                    } else {
+                        "unknown"
+                    };
+                    let rtt = Some(p.rtt().as_millis().min(u32::MAX as u128) as u32);
+                    let relay = match p.remote_addr() {
+                        iroh::TransportAddr::Relay(url) => Some(url.to_string()),
+                        _ => None,
+                    };
+                    (kind.to_owned(), rtt, relay)
+                }
+                None => ("unknown".to_owned(), None, None),
+            };
+
+            let _ = app.emit(
+                EVENT_TELEMETRY,
+                ConnectionTelemetry {
+                    connected: true,
+                    path_kind,
+                    rtt_ms,
+                    tx_mbps: (tx_mbps * 10.0).round() / 10.0,
+                    rx_mbps: (rx_mbps * 10.0).round() / 10.0,
+                    relay_url,
+                },
+            );
+        }
+    })
+    .abort_handle()
+}
+
+fn emit_disconnected_telemetry(app: &AppHandle) {
+    let _ = app.emit(
+        EVENT_TELEMETRY,
+        ConnectionTelemetry {
+            connected: false,
+            path_kind: "unknown".to_owned(),
+            rtt_ms: None,
+            tx_mbps: 0.0,
+            rx_mbps: 0.0,
+            relay_url: None,
+        },
+    );
+}
+
 /// Handle to the active Client-side `127.0.0.1` -> Host QUIC tunnel.
 /// Dropping or calling `stop()` aborts all local listeners and closes the QUIC connection.
 pub struct TunnelHandle {
     connection: Connection,
     tasks: Vec<AbortHandle>,
     input_stop: Arc<AtomicBool>,
+    app: AppHandle,
 }
 
 impl std::fmt::Debug for TunnelHandle {
@@ -136,11 +274,17 @@ impl TunnelHandle {
         }
     }
 
+    /// Sends an encrypted quick chat message over the active QUIC tunnel.
+    pub fn send_chat(&self, text: &str) -> AppResult<()> {
+        send_chat_on_connection(&self.connection, text)
+    }
+
     pub fn stop(self) {
         self.input_stop.store(true, Ordering::Relaxed);
         for task in &self.tasks {
             task.abort();
         }
+        emit_disconnected_telemetry(&self.app);
         self.connection.close(0u32.into(), b"session-ended");
     }
 }
@@ -158,6 +302,7 @@ pub struct TunnelHandler {
     app: AppHandle,
     storage: Arc<Storage>,
     active_session: Arc<RwLock<Option<ActiveSession>>>,
+    host_tunnel_conn: Arc<RwLock<Option<Connection>>>,
 }
 
 impl std::fmt::Debug for TunnelHandler {
@@ -171,11 +316,13 @@ impl TunnelHandler {
         app: AppHandle,
         storage: Arc<Storage>,
         active_session: Arc<RwLock<Option<ActiveSession>>>,
+        host_tunnel_conn: Arc<RwLock<Option<Connection>>>,
     ) -> Self {
         Self {
             app,
             storage,
             active_session,
+            host_tunnel_conn,
         }
     }
 }
@@ -186,29 +333,32 @@ impl ProtocolHandler for TunnelHandler {
 
         // Strict whitelist + active accepted session check.
         let is_friend = self.storage.is_friend(&remote_id).unwrap_or(false);
-        let authorized = {
+        let peer_username = {
             let mut guard = self.active_session.write().await;
             match guard.as_mut() {
                 Some(session) if is_friend && session.peer_endpoint_id == remote_id => {
                     session.tunnel_active = true;
+                    let name = session.peer_username.clone();
                     let _ = self.app.emit(EVENT_SESSION_STATE, Some(session.to_info()));
-                    true
+                    Some(name)
                 }
-                _ => false,
+                _ => None,
             }
         };
 
-        if !authorized {
+        let Some(peer_username) = peer_username else {
             tracing::warn!(remote = %remote_id, "Dropping unauthorized tunnel connection");
             connection.close(CLOSE_CODE_UNAUTHORIZED.into(), b"no-active-session");
             return Ok(());
-        }
+        };
 
+        *self.host_tunnel_conn.write().await = Some(connection.clone());
         tracing::info!(peer = %remote_id, "Accepted P2P tunnel connection");
 
         // Bind ephemeral localhost UDP sockets for returning Sunshine packets per port.
         let mut udp_sockets: HashMap<u16, Arc<UdpSocket>> = HashMap::new();
         let mut tasks: Vec<AbortHandle> = Vec::new();
+        tasks.push(spawn_telemetry_reporter(self.app.clone(), connection.clone()));
 
         for &port in SUNSHINE_UDP_PORTS {
             let sock = match UdpSocket::bind("127.0.0.1:0").await {
@@ -267,6 +417,7 @@ impl ProtocolHandler for TunnelHandler {
         let conn_dgram = connection.clone();
         let udp_map_rx = Arc::clone(&udp_map);
         let app_input = self.app.clone();
+        let chat_sender = peer_username.clone();
         let dgram_join = tokio::spawn(async move {
             loop {
                 match conn_dgram.read_datagram().await {
@@ -275,6 +426,15 @@ impl ProtocolHandler for TunnelHandler {
                             if port == INPUT_ACTIVITY_PORT {
                                 if let Some(activity) = decode_input_activity(payload) {
                                     let _ = app_input.emit(EVENT_REMOTE_INPUT, activity);
+                                }
+                                continue;
+                            }
+                            if port == CHAT_MESSAGE_PORT {
+                                if let Some(text) = decode_chat_datagram(payload) {
+                                    let _ = app_input.emit(
+                                        EVENT_CHAT_MESSAGE,
+                                        make_chat_payload(chat_sender.clone(), text, false),
+                                    );
                                 }
                                 continue;
                             }
@@ -335,8 +495,10 @@ impl ProtocolHandler for TunnelHandler {
             task.abort();
         }
 
-        // Clear any glowing remote input tiles on the Host when the tunnel closes.
+        // Clear stored host connection, glowing remote input tiles, and telemetry.
+        *self.host_tunnel_conn.write().await = None;
         let _ = self.app.emit(EVENT_REMOTE_INPUT, InputActivityPayload::default());
+        emit_disconnected_telemetry(&self.app);
 
         // Update session tunnel_active flag if this peer is still the active session.
         let mut guard = self.active_session.write().await;
@@ -479,8 +641,10 @@ pub fn stop_external_sunshine() -> AppResult<()> {
 /// Starts the Client-side `127.0.0.1` port forwarder connected to `host_endpoint_id`
 /// over `/stream-app/tunnel/1` so Moonlight can connect directly to `127.0.0.1`.
 pub async fn start_client_tunnel(
+    app: AppHandle,
     endpoint: &Endpoint,
     host_endpoint_id: &str,
+    host_username: String,
 ) -> AppResult<TunnelHandle> {
     let host_id: EndpointId = host_endpoint_id
         .trim()
@@ -601,11 +765,21 @@ pub async fn start_client_tunnel(
     let conn_rx = connection.clone();
     let sockets_rx = Arc::clone(&udp_sockets);
     let addrs_rx = Arc::clone(&last_client_addrs);
+    let app_chat = app.clone();
     let rx_join = tokio::spawn(async move {
         loop {
             match conn_rx.read_datagram().await {
                 Ok(frame) => {
                     if let Some((port, payload)) = decode_udp_datagram(&frame) {
+                        if port == CHAT_MESSAGE_PORT {
+                            if let Some(text) = decode_chat_datagram(payload) {
+                                let _ = app_chat.emit(
+                                    EVENT_CHAT_MESSAGE,
+                                    make_chat_payload(host_username.clone(), text, false),
+                                );
+                            }
+                            continue;
+                        }
                         if !SUNSHINE_UDP_PORTS.contains(&port) {
                             continue;
                         }
@@ -625,6 +799,7 @@ pub async fn start_client_tunnel(
         }
     });
     tasks.push(rx_join.abort_handle());
+    tasks.push(spawn_telemetry_reporter(app.clone(), connection.clone()));
 
     let input_stop = spawn_input_activity_reporter(connection.clone());
 
@@ -634,6 +809,7 @@ pub async fn start_client_tunnel(
         connection,
         tasks,
         input_stop,
+        app,
     })
 }
 
@@ -821,6 +997,8 @@ mod tests {
     #[test]
     fn roundtrips_input_activity_datagram() {
         assert!(!SUNSHINE_UDP_PORTS.contains(&INPUT_ACTIVITY_PORT));
+        assert!(!SUNSHINE_UDP_PORTS.contains(&CHAT_MESSAGE_PORT));
+        assert_ne!(INPUT_ACTIVITY_PORT, CHAT_MESSAGE_PORT);
 
         let cases = [
             InputActivityPayload::default(),
@@ -847,5 +1025,18 @@ mod tests {
         }
 
         assert_eq!(decode_input_activity(&[]), None);
+    }
+
+    #[test]
+    fn roundtrips_chat_datagram_and_enforces_bounds() {
+        let frame = encode_chat_datagram("  room code: ABCD-1234  ").expect("valid chat");
+        let (port, payload) = decode_udp_datagram(&frame).expect("header");
+        assert_eq!(port, CHAT_MESSAGE_PORT);
+        assert_eq!(decode_chat_datagram(payload).as_deref(), Some("room code: ABCD-1234"));
+
+        assert!(encode_chat_datagram("   ").is_err());
+        let oversized = "x".repeat(MAX_CHAT_TEXT_BYTES + 1);
+        assert!(encode_chat_datagram(&oversized).is_err());
+        assert_eq!(decode_chat_datagram(&[0xFF, 0xFE]), None);
     }
 }

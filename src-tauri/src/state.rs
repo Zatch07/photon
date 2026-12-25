@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use iroh::endpoint::Connection;
 use tokio::sync::{oneshot, RwLock};
 
 use crate::models::{ActiveSessionInfo, AppMode, InputPermissions};
@@ -21,6 +23,8 @@ pub struct AppState {
     pub network: RwLock<Option<NetworkHandle>>,
     pub sidecars: Arc<SidecarManager>,
     pub client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
+    pub host_tunnel_conn: Arc<RwLock<Option<Connection>>>,
+    pub quitting: AtomicBool,
 }
 
 struct PendingWaiter {
@@ -134,6 +138,16 @@ impl AppState {
             network: RwLock::new(None),
             sidecars: Arc::new(SidecarManager::new()),
             client_tunnel: Arc::new(RwLock::new(None)),
+            host_tunnel_conn: Arc::new(RwLock::new(None)),
+            quitting: AtomicBool::new(false),
         }
+    }
+
+    pub fn request_quit(&self) {
+        self.quitting.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
     }
 }

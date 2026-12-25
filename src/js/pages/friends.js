@@ -104,24 +104,36 @@ export function renderFriends(root, { rerender, updateBadges }) {
 
     <section class="card">
       <h2 class="card-title">Saved Friends (${store.friends.length})</h2>
-      <p class="card-desc">Only these peers can reach your Dashboard or request a stream.</p>
+      <p class="card-desc">Only these peers can reach your Dashboard. Set default Host permissions or enable Trusted Auto-Accept per friend.</p>
       ${
         store.friends.length === 0
           ? `<div class="list-item-sub">No saved friends yet.</div>`
           : `<div class="list">
                ${store.friends
-                 .map(
-                   (friend) => `
-                   <div class="list-item">
-                     <div class="list-item-info">
-                       <span class="list-item-title">${escapeHtml(friend.username)}</span>
-                       <span class="list-item-sub mono" title="${escapeHtml(friend.endpointId)}">${escapeHtml(shortId(friend.endpointId))}</span>
+                 .map((friend) => {
+                   const p = friend.defaultPermissions || { gamepad: true, mouse: true, keyboard: true };
+                   return `
+                   <div class="list-item friend-settings-row" data-friend-id="${escapeHtml(friend.endpointId)}">
+                     <div class="friend-settings-top">
+                       <div class="list-item-info">
+                         <span class="list-item-title">${escapeHtml(friend.username)}</span>
+                         <span class="list-item-sub mono" title="${escapeHtml(friend.endpointId)}">${escapeHtml(shortId(friend.endpointId))}</span>
+                       </div>
+                       <div class="list-item-actions">
+                         <button class="btn btn-danger btn-sm remove-friend-btn" type="button" data-id="${escapeHtml(friend.endpointId)}">Remove</button>
+                       </div>
                      </div>
-                     <div class="list-item-actions">
-                       <button class="btn btn-danger btn-sm remove-friend-btn" type="button" data-id="${escapeHtml(friend.endpointId)}">Remove</button>
+                     <div class="friend-perms-row">
+                       <button type="button" class="pill-btn perm-toggle ${p.gamepad ? "active" : ""}" data-id="${escapeHtml(friend.endpointId)}" data-perm="gamepad">Gamepad</button>
+                       <button type="button" class="pill-btn perm-toggle ${p.mouse ? "active" : ""}" data-id="${escapeHtml(friend.endpointId)}" data-perm="mouse">Mouse</button>
+                       <button type="button" class="pill-btn perm-toggle ${p.keyboard ? "active" : ""}" data-id="${escapeHtml(friend.endpointId)}" data-perm="keyboard">Keyboard</button>
+                       <label class="auto-accept-label" title="Automatically accept incoming requests from this friend when in Host mode">
+                         <input type="checkbox" class="auto-accept-toggle" data-id="${escapeHtml(friend.endpointId)}" ${friend.autoAccept ? "checked" : ""} />
+                         <span>Trusted Auto-Accept</span>
+                       </label>
                      </div>
-                   </div>`
-                 )
+                   </div>`;
+                 })
                  .join("")}
              </div>`
       }
@@ -193,6 +205,51 @@ export function renderFriends(root, { rerender, updateBadges }) {
       } catch (err) {
         showToast(String(err), "error");
       }
+    });
+  });
+
+  const persistFriendPrefs = async (endpointId, patch) => {
+    const idx = store.friends.findIndex((f) => f.endpointId === endpointId);
+    if (idx < 0) return;
+    const current = store.friends[idx];
+    const perms = {
+      gamepad: current.defaultPermissions?.gamepad ?? true,
+      mouse: current.defaultPermissions?.mouse ?? true,
+      keyboard: current.defaultPermissions?.keyboard ?? true,
+      ...(patch.permissions || {}),
+    };
+    const autoAccept =
+      typeof patch.autoAccept === "boolean" ? patch.autoAccept : Boolean(current.autoAccept);
+    try {
+      const updated = await api.updateFriendPermissions(endpointId, perms, autoAccept);
+      store.friends[idx] = updated;
+      rerender();
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  };
+
+  root.querySelectorAll(".perm-toggle").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const endpointId = btn.getAttribute("data-id");
+      const perm = btn.getAttribute("data-perm");
+      const friend = store.friends.find((f) => f.endpointId === endpointId);
+      if (!friend || !perm) return;
+      const cur = friend.defaultPermissions?.[perm] ?? true;
+      persistFriendPrefs(endpointId, { permissions: { [perm]: !cur } });
+    });
+  });
+
+  root.querySelectorAll(".auto-accept-toggle").forEach((input) => {
+    input.addEventListener("change", () => {
+      const endpointId = input.getAttribute("data-id");
+      if (!endpointId) return;
+      persistFriendPrefs(endpointId, { autoAccept: input.checked });
+      showToast(
+        input.checked
+          ? "Trusted Auto-Accept enabled for this friend."
+          : "Trusted Auto-Accept disabled."
+      );
     });
   });
 

@@ -38,6 +38,10 @@ pub struct Friend {
     pub status: PresenceStatus,
     pub added_at: String,
     pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub default_permissions: InputPermissions,
+    #[serde(default)]
+    pub auto_accept: bool,
 }
 
 /// Direction of a pending friend request.
@@ -86,6 +90,30 @@ pub struct InputActivityPayload {
     pub keyboard: bool,
     pub gamepad: bool,
     pub gamepad_connected: bool,
+}
+
+/// Live QUIC tunnel telemetry (path type, RTT, throughput) emitted every second.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTelemetry {
+    pub connected: bool,
+    /// `"direct"`, `"relay"`, or `"unknown"`.
+    pub path_kind: String,
+    pub rtt_ms: Option<u32>,
+    pub tx_mbps: f32,
+    pub rx_mbps: f32,
+    pub relay_url: Option<String>,
+}
+
+/// Encrypted quick chat / clipboard message exchanged over the active QUIC tunnel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessagePayload {
+    pub id: String,
+    pub sender: String,
+    pub text: String,
+    pub timestamp_ms: i64,
+    pub from_self: bool,
 }
 
 impl Default for InputPermissions {

@@ -1,6 +1,6 @@
 import { api } from "../api.js";
 import { inputCheckMarkup, mountInputCheck } from "../components/input-check.js";
-import { copyFriendCode, escapeHtml, shortId, showToast, store } from "../state.js";
+import { copyFriendCode, EMPTY_TELEMETRY, escapeHtml, saveLastPeer, shortId, showToast, store } from "../state.js";
 
 const REFRESH_ICON = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
 
@@ -10,13 +10,146 @@ const CLIENT_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" 
 
 const USERS_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>`;
 
+const RES_PRESETS = [
+  { label: "720p", width: 1280, height: 720 },
+  { label: "1080p", width: 1920, height: 1080 },
+  { label: "1440p", width: 2560, height: 1440 },
+];
+const FPS_PRESETS = [30, 60, 120];
+const BITRATE_PRESETS = [10000, 20000, 40000];
+
+function formatPathLabel(telemetry) {
+  if (!telemetry?.connected) return "NAT: Auto";
+  if (telemetry.pathKind === "direct") return "Direct UDP";
+  if (telemetry.pathKind === "relay") return "Relayed";
+  return "Connected";
+}
+
+function chatMessageMarkup(msg) {
+  return `
+    <div class="chat-row ${msg.fromSelf ? "is-self" : ""}">
+      <div class="chat-meta">
+        <span class="chat-sender">${escapeHtml(msg.fromSelf ? "You" : msg.sender)}</span>
+        <span class="chat-text selectable">${escapeHtml(msg.text)}</span>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm chat-copy-btn" data-text="${escapeHtml(msg.text)}" title="Copy message">Copy</button>
+    </div>
+  `;
+}
+
 /**
- * Dashboard view: telemetry hero card, active session strip, and strict friends-only grid.
+ * Updates live RTT, path type (Direct UDP / Relayed), and throughput badges in-place.
+ */
+export function updateTelemetryUI(telemetry) {
+  const heroPath = document.getElementById("hero-path-badge");
+  const sessionPath = document.getElementById("session-path-badge");
+  const rttEl = document.getElementById("session-rtt-badge");
+  const rateEl = document.getElementById("session-rate-badge");
+
+  const pathLabel = formatPathLabel(telemetry);
+  if (heroPath) {
+    heroPath.textContent = pathLabel;
+    heroPath.classList.toggle("is-direct", telemetry?.connected && telemetry.pathKind === "direct");
+    heroPath.classList.toggle("is-relay", telemetry?.connected && telemetry.pathKind === "relay");
+  }
+  if (sessionPath) {
+    sessionPath.textContent = pathLabel;
+    sessionPath.className = `badge ${
+      telemetry?.pathKind === "direct"
+        ? "badge-online"
+        : telemetry?.pathKind === "relay"
+          ? "badge-warn"
+          : ""
+    }`;
+  }
+  if (rttEl) {
+    rttEl.textContent =
+      telemetry?.connected && typeof telemetry.rttMs === "number" ? `${telemetry.rttMs} ms` : "— ms";
+  }
+  if (rateEl) {
+    rateEl.textContent = telemetry?.connected
+      ? `↓ ${telemetry.rxMbps.toFixed(1)} · ↑ ${telemetry.txMbps.toFixed(1)} Mbps`
+      : "↓ 0.0 · ↑ 0.0 Mbps";
+  }
+}
+
+/**
+ * Appends a single incoming/outgoing quick chat message to the active Dashboard chat log.
+ */
+export function appendChatMessage(msg) {
+  const log = document.getElementById("chat-log");
+  if (!log) return;
+  const empty = log.querySelector(".chat-empty");
+  if (empty) empty.remove();
+
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = chatMessageMarkup(msg);
+  const row = wrapper.firstElementChild;
+  if (!row) return;
+  row.querySelector(".chat-copy-btn")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(msg.text);
+      showToast("Copied message to clipboard.", "success");
+    } catch {
+      window.prompt("Copy message:", msg.text);
+    }
+  });
+  log.appendChild(row);
+  log.scrollTop = log.scrollHeight;
+}
+
+/**
+ * Dashboard view: telemetry hero card, quick presets, active session strip + quick chat, and friends grid.
  */
 export function renderDashboard(root, { navigate, rerender }) {
   const isHost = store.mode === "host";
   const session = store.activeSession;
+  const telemetry = store.telemetry || EMPTY_TELEMETRY;
   const onlineCount = store.friends.filter((f) => f.status === "online").length;
+  const reconnectFriend =
+    !isHost && !session && store.lastPeer
+      ? store.friends.find(
+          (f) => f.endpointId === store.lastPeer.endpointId && f.status === "online"
+        )
+      : null;
+
+  const st = store.settings?.streaming || {
+    bitrateKbps: 20000,
+    resolution: { width: 1920, height: 1080 },
+    fps: 60,
+  };
+
+  const quickQualityCard =
+    isHost && !session
+      ? `
+        <section class="card quick-quality-card">
+          <div class="quick-quality-head">
+            <span class="quick-quality-title">Quick Host Quality</span>
+            <span class="quick-quality-summary mono">${st.resolution?.height || 1080}p · ${st.fps || 60} FPS · ${Math.round((st.bitrateKbps || 20000) / 1000)} Mbps</span>
+          </div>
+          <div class="quick-quality-groups">
+            <div class="pill-group" aria-label="Resolution preset">
+              ${RES_PRESETS.map(
+                (r) =>
+                  `<button type="button" class="pill-btn q-res-btn ${st.resolution?.height === r.height ? "active" : ""}" data-w="${r.width}" data-h="${r.height}">${r.label}</button>`
+              ).join("")}
+            </div>
+            <div class="pill-group" aria-label="FPS preset">
+              ${FPS_PRESETS.map(
+                (fps) =>
+                  `<button type="button" class="pill-btn q-fps-btn ${st.fps === fps ? "active" : ""}" data-fps="${fps}">${fps} FPS</button>`
+              ).join("")}
+            </div>
+            <div class="pill-group" aria-label="Bitrate preset">
+              ${BITRATE_PRESETS.map(
+                (kbps) =>
+                  `<button type="button" class="pill-btn q-bps-btn ${st.bitrateKbps === kbps ? "active" : ""}" data-bps="${kbps}">${Math.round(kbps / 1000)} Mbps</button>`
+              ).join("")}
+            </div>
+          </div>
+        </section>
+      `
+      : "";
 
   const conflictBanner =
     !session && store.portConflict
@@ -45,6 +178,23 @@ export function renderDashboard(root, { navigate, rerender }) {
             <span class="badge ${session.tunnelActive ? "badge-online" : "badge-accent"}">
               ${session.tunnelActive ? "QUIC Tunnel Live" : "Negotiating"}
             </span>
+            <span id="session-path-badge" class="badge ${
+              telemetry.pathKind === "direct"
+                ? "badge-online"
+                : telemetry.pathKind === "relay"
+                  ? "badge-warn"
+                  : ""
+            }">${formatPathLabel(telemetry)}</span>
+            <span id="session-rtt-badge" class="badge mono">${
+              telemetry.connected && typeof telemetry.rttMs === "number"
+                ? `${telemetry.rttMs} ms`
+                : "— ms"
+            }</span>
+            <span id="session-rate-badge" class="badge mono">${
+              telemetry.connected
+                ? `↓ ${telemetry.rxMbps.toFixed(1)} · ↑ ${telemetry.txMbps.toFixed(1)} Mbps`
+                : "↓ 0.0 · ↑ 0.0 Mbps"
+            }</span>
           </div>
           <button id="disconnect-session-btn" class="btn btn-danger btn-sm" type="button">
             Disconnect
@@ -82,6 +232,27 @@ export function renderDashboard(root, { navigate, rerender }) {
             </span>
           </div>
         </div>
+
+        ${
+          session.tunnelActive
+            ? `
+              <div class="chat-panel">
+                <div class="chat-log" id="chat-log">
+                  ${
+                    store.chatMessages.length === 0
+                      ? `<div class="chat-empty">Encrypted quick chat — share game codes or links directly over QUIC.</div>`
+                      : store.chatMessages.map(chatMessageMarkup).join("")
+                  }
+                </div>
+                <form id="chat-form" class="chat-form">
+                  <input id="chat-input" class="input" type="text" maxlength="512" placeholder="Send a message or room code…" autocomplete="off" />
+                  <button id="chat-paste-btn" class="btn btn-secondary btn-sm" type="button" title="Paste clipboard and send">Paste</button>
+                  <button class="btn btn-primary btn-sm" type="submit">Send</button>
+                </form>
+              </div>
+            `
+            : ""
+        }
       </section>
     `
     : "";
@@ -116,7 +287,9 @@ export function renderDashboard(root, { navigate, rerender }) {
                 ? "Session active"
                 : isHost
                   ? online
-                    ? "Waiting for request"
+                    ? friend.autoAccept
+                      ? "Auto-Accept Ready"
+                      : "Waiting for request"
                     : "Offline"
                   : online
                     ? "Request Session"
@@ -156,10 +329,17 @@ export function renderDashboard(root, { navigate, rerender }) {
         <h1 class="page-title">Dashboard</h1>
         <p class="page-subtitle">Peer-to-peer streaming status and saved friends whitelist</p>
       </div>
-      <button id="refresh-presence-btn" class="btn btn-secondary btn-sm" type="button" ${store.networkReady ? "" : "disabled"}>
-        ${REFRESH_ICON}
-        <span>Refresh Presence</span>
-      </button>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        ${
+          reconnectFriend
+            ? `<button id="reconnect-btn" class="btn btn-primary btn-sm" type="button" data-endpoint-id="${escapeHtml(reconnectFriend.endpointId)}">Reconnect to ${escapeHtml(reconnectFriend.username)}</button>`
+            : ""
+        }
+        <button id="refresh-presence-btn" class="btn btn-secondary btn-sm" type="button" ${store.networkReady ? "" : "disabled"}>
+          ${REFRESH_ICON}
+          <span>Refresh Presence</span>
+        </button>
+      </div>
     </div>
 
     <section class="hero-card">
@@ -174,7 +354,13 @@ export function renderDashboard(root, { navigate, rerender }) {
               <span class="micro-dot ${store.networkReady ? "ok" : ""}" aria-hidden="true"></span>
               ${store.networkReady ? "QUIC Ready" : "QUIC Starting"}
             </span>
-            <span class="micro-badge">NAT: Direct</span>
+            <span id="hero-path-badge" class="micro-badge ${
+              telemetry.connected && telemetry.pathKind === "direct"
+                ? "is-direct"
+                : telemetry.connected && telemetry.pathKind === "relay"
+                  ? "is-relay"
+                  : ""
+            }">${formatPathLabel(telemetry)}</span>
             <span class="micro-badge">Whitelist Only</span>
           </div>
         </div>
@@ -193,6 +379,7 @@ export function renderDashboard(root, { navigate, rerender }) {
       </div>
     </section>
 
+    ${quickQualityCard}
     ${conflictBanner}
     ${inputCheckMarkup({ mode: store.mode, session })}
     ${activeSessionBanner}
@@ -203,6 +390,89 @@ export function renderDashboard(root, { navigate, rerender }) {
     mode: store.mode,
     session,
     remoteInput: store.remoteInput,
+  });
+
+  const saveQuickStreaming = async (patch) => {
+    const next = {
+      ...store.settings,
+      streaming: {
+        ...store.settings.streaming,
+        ...patch,
+      },
+    };
+    try {
+      store.settings = await api.updateSettings(next);
+      rerender();
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  };
+
+  root.querySelectorAll(".q-res-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const width = Number(btn.getAttribute("data-w"));
+      const height = Number(btn.getAttribute("data-h"));
+      saveQuickStreaming({ resolution: { width, height } });
+    });
+  });
+
+  root.querySelectorAll(".q-fps-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      saveQuickStreaming({ fps: Number(btn.getAttribute("data-fps")) });
+    });
+  });
+
+  root.querySelectorAll(".q-bps-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      saveQuickStreaming({ bitrateKbps: Number(btn.getAttribute("data-bps")) });
+    });
+  });
+
+  root.querySelectorAll(".chat-copy-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const text = btn.getAttribute("data-text") || "";
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("Copied message to clipboard.", "success");
+      } catch {
+        window.prompt("Copy message:", text);
+      }
+    });
+  });
+
+  const sendChatText = async (text) => {
+    const trimmed = String(text || "").trim();
+    if (!trimmed) return;
+    try {
+      const payload = await api.sendChatMessage(trimmed);
+      store.chatMessages.push(payload);
+      if (store.chatMessages.length > 50) store.chatMessages.shift();
+      appendChatMessage(payload);
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  };
+
+  root.querySelector("#chat-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = root.querySelector("#chat-input");
+    if (!input) return;
+    const text = input.value;
+    input.value = "";
+    await sendChatText(text);
+  });
+
+  root.querySelector("#chat-paste-btn")?.addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        showToast("Clipboard is empty.");
+        return;
+      }
+      await sendChatText(text);
+    } catch {
+      showToast("Clipboard read unavailable — paste into the box instead.", "error");
+    }
   });
 
   root.querySelector("#go-friends-btn")?.addEventListener("click", () => {
@@ -238,6 +508,8 @@ export function renderDashboard(root, { navigate, rerender }) {
       await api.stopSession();
       store.activeSession = null;
       store.remoteInput = { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false };
+      store.telemetry = { ...EMPTY_TELEMETRY };
+      store.chatMessages = [];
       showToast("Session disconnected.");
       rerender();
     } catch (err) {
@@ -263,30 +535,42 @@ export function renderDashboard(root, { navigate, rerender }) {
     }
   });
 
-  root.querySelectorAll(".session-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const endpointId = btn.getAttribute("data-endpoint-id");
-      if (!endpointId) return;
+  const triggerSessionRequest = async (endpointId, btn, restoreLabel) => {
+    if (!endpointId) return;
+    if (btn) {
       btn.disabled = true;
       btn.textContent = "Waiting…";
-      try {
-        const outcome = await api.sendSessionRequest(endpointId);
-        if (outcome.accepted && outcome.session) {
-          store.activeSession = outcome.session;
-          showToast("Session accepted. Local 127.0.0.1 QUIC tunnel active.", "success");
-        } else {
-          showToast(outcome.reason || "Session request declined.", "error");
-        }
-      } catch (err) {
-        showToast(String(err), "error");
-        try {
-          store.portConflict = await api.checkPortConflict();
-        } catch {
-          // Ignore secondary check failure.
-        }
-      } finally {
-        rerender();
+    }
+    try {
+      const outcome = await api.sendSessionRequest(endpointId);
+      if (outcome.accepted && outcome.session) {
+        store.activeSession = outcome.session;
+        saveLastPeer(endpointId, outcome.session.peerUsername);
+        showToast("Session accepted. Local 127.0.0.1 QUIC tunnel active.", "success");
+      } else {
+        showToast(outcome.reason || "Session request declined.", "error");
       }
+    } catch (err) {
+      showToast(String(err), "error");
+      try {
+        store.portConflict = await api.checkPortConflict();
+      } catch {
+        // Ignore secondary check failure.
+      }
+    } finally {
+      if (btn && restoreLabel) btn.textContent = restoreLabel;
+      rerender();
+    }
+  };
+
+  root.querySelector("#reconnect-btn")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    triggerSessionRequest(btn.getAttribute("data-endpoint-id"), btn, "Reconnect");
+  });
+
+  root.querySelectorAll(".session-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      triggerSessionRequest(btn.getAttribute("data-endpoint-id"), btn, "Request Session");
     });
   });
 }

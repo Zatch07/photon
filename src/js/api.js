@@ -23,6 +23,8 @@ export const api = {
   listFriends: () => invoke("list_friends"),
   refreshPresence: () => invoke("refresh_presence"),
   removeFriend: (endpointId) => invoke("remove_friend", { endpointId }),
+  updateFriendPermissions: (endpointId, permissions, autoAccept) =>
+    invoke("update_friend_permissions", { endpointId, permissions, autoAccept }),
 
   listFriendRequests: () => invoke("list_friend_requests"),
   sendFriendRequest: (endpointId, alias) =>
@@ -42,6 +44,7 @@ export const api = {
   respondSessionRequest: (sessionId, accepted, permissions) =>
     invoke("respond_session_request", { sessionId, accepted, permissions }),
   reportClientInput: (activity) => invoke("report_client_input", { activity }),
+  sendChatMessage: (text) => invoke("send_chat_message", { text }),
   stopSession: () => invoke("stop_session"),
 
   getDependencyStatus: () => invoke("get_dependency_status"),

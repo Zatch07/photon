@@ -1,4 +1,35 @@
 // Minimal reactive in-memory state store synchronized with SQLite via Tauri IPC.
+function loadLastPeer() {
+  try {
+    const raw = window.localStorage.getItem("photon.lastPeer");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.endpointId ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastPeer(endpointId, username) {
+  store.lastPeer = endpointId ? { endpointId, username: username || endpointId } : null;
+  try {
+    if (store.lastPeer) {
+      window.localStorage.setItem("photon.lastPeer", JSON.stringify(store.lastPeer));
+    }
+  } catch {
+    // Non-fatal.
+  }
+}
+
+export const EMPTY_TELEMETRY = {
+  connected: false,
+  pathKind: "unknown",
+  rttMs: null,
+  txMbps: 0,
+  rxMbps: 0,
+  relayUrl: null,
+};
+
 export const store = {
   route: "dashboard",
   identity: { endpointId: "", username: "" },
@@ -20,6 +51,9 @@ export const store = {
   audioApps: [],
   activeSession: null,
   remoteInput: { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false },
+  telemetry: { ...EMPTY_TELEMETRY },
+  chatMessages: [],
+  lastPeer: loadLastPeer(),
   portConflict: null,
   updateInfo: null,
   logs: [],

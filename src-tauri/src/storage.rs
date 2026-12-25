@@ -8,8 +8,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AppMode, AppSettings, Friend, FriendRequestRecord, IdentityInfo, PresenceStatus,
-    RequestDirection, RequestState, ResolutionPreset, StreamingSettings,
+    AppMode, AppSettings, Friend, FriendRequestRecord, IdentityInfo, InputPermissions,
+    PresenceStatus, RequestDirection, RequestState, ResolutionPreset, StreamingSettings,
 };
 
 /// Maximum number of pending incoming friend requests allowed at once.
@@ -39,7 +39,11 @@ CREATE TABLE IF NOT EXISTS friends (
     endpoint_id   TEXT PRIMARY KEY,
     username      TEXT NOT NULL,
     added_at      TEXT NOT NULL,
-    last_seen_at  TEXT
+    last_seen_at  TEXT,
+    perm_gamepad  INTEGER NOT NULL DEFAULT 1,
+    perm_mouse    INTEGER NOT NULL DEFAULT 1,
+    perm_keyboard INTEGER NOT NULL DEFAULT 1,
+    auto_accept   INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS friend_requests (
@@ -79,9 +83,32 @@ impl Storage {
         let storage = Self {
             conn: Mutex::new(conn),
         };
+        storage.migrate_friends_columns()?;
         storage.ensure_identity()?;
         storage.ensure_default_settings()?;
         Ok(storage)
+    }
+
+    fn migrate_friends_columns(&self) -> AppResult<()> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("PRAGMA table_info(friends)")?;
+        let existing: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let additions = [
+            ("perm_gamepad", "INTEGER NOT NULL DEFAULT 1"),
+            ("perm_mouse", "INTEGER NOT NULL DEFAULT 1"),
+            ("perm_keyboard", "INTEGER NOT NULL DEFAULT 1"),
+            ("auto_accept", "INTEGER NOT NULL DEFAULT 0"),
+        ];
+        for (col, ddl) in additions {
+            if !existing.iter().any(|name| name == col) {
+                conn.execute(&format!("ALTER TABLE friends ADD COLUMN {col} {ddl}"), [])?;
+            }
+        }
+        Ok(())
     }
 
     fn lock_conn(&self) -> AppResult<std::sync::MutexGuard<'_, Connection>> {
@@ -288,21 +315,60 @@ impl Storage {
     pub fn list_friends(&self) -> AppResult<Vec<Friend>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT endpoint_id, username, added_at, last_seen_at
+            "SELECT endpoint_id, username, added_at, last_seen_at,
+                    perm_gamepad, perm_mouse, perm_keyboard, auto_accept
              FROM friends ORDER BY LOWER(username) ASC",
         )?;
         let rows = stmt
-            .query_map([], |r| {
-                Ok(Friend {
-                    endpoint_id: r.get(0)?,
-                    username: r.get(1)?,
-                    status: PresenceStatus::Offline,
-                    added_at: r.get(2)?,
-                    last_seen_at: r.get(3)?,
-                })
-            })?
+            .query_map([], row_to_friend)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Returns a single saved friend (with saved default permissions and auto-accept flag).
+    pub fn get_friend(&self, endpoint_id: &str) -> AppResult<Option<Friend>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT endpoint_id, username, added_at, last_seen_at,
+                        perm_gamepad, perm_mouse, perm_keyboard, auto_accept
+                 FROM friends WHERE endpoint_id = ?1",
+                params![endpoint_id],
+                row_to_friend,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Saves default input permissions and trusted auto-accept setting for a friend.
+    pub fn update_friend_permissions(
+        &self,
+        endpoint_id: &str,
+        permissions: InputPermissions,
+        auto_accept: bool,
+    ) -> AppResult<Friend> {
+        let conn = self.lock_conn()?;
+        let updated = conn.execute(
+            "UPDATE friends
+             SET perm_gamepad = ?1,
+                 perm_mouse = ?2,
+                 perm_keyboard = ?3,
+                 auto_accept = ?4
+             WHERE endpoint_id = ?5",
+            params![
+                permissions.gamepad as i64,
+                permissions.mouse as i64,
+                permissions.keyboard as i64,
+                auto_accept as i64,
+                endpoint_id
+            ],
+        )?;
+        if updated == 0 {
+            return Err(AppError::NotFound("Friend not found in whitelist".into()));
+        }
+        drop(conn);
+        self.get_friend(endpoint_id)?
+            .ok_or_else(|| AppError::NotFound("Friend not found in whitelist".into()))
     }
 
     /// Checks whether an `EndpointId` is in the strict saved-friends whitelist.
@@ -439,6 +505,8 @@ impl Storage {
             status: PresenceStatus::Offline,
             added_at: now,
             last_seen_at: None,
+            default_permissions: InputPermissions::default(),
+            auto_accept: false,
         })
     }
 
@@ -574,6 +642,8 @@ impl Storage {
             status: PresenceStatus::Online,
             added_at: now.clone(),
             last_seen_at: Some(now),
+            default_permissions: InputPermissions::default(),
+            auto_accept: false,
         }))
     }
 
@@ -665,6 +735,22 @@ fn sanitize_username(raw: &str, endpoint_id: &str) -> String {
     } else {
         trimmed.chars().take(48).collect()
     }
+}
+
+fn row_to_friend(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
+    Ok(Friend {
+        endpoint_id: r.get(0)?,
+        username: r.get(1)?,
+        status: PresenceStatus::Offline,
+        added_at: r.get(2)?,
+        last_seen_at: r.get(3)?,
+        default_permissions: InputPermissions {
+            gamepad: r.get::<_, i64>(4)? != 0,
+            mouse: r.get::<_, i64>(5)? != 0,
+            keyboard: r.get::<_, i64>(6)? != 0,
+        },
+        auto_accept: r.get::<_, i64>(7)? != 0,
+    })
 }
 
 fn mode_to_str(mode: AppMode) -> &'static str {

@@ -1,6 +1,6 @@
 [package]
 name = "photon"
-version = "0.2.3"
+version = "0.3.0"
 description = "Lightweight P2P game streaming desktop app combining iroh, Sunshine, and Moonlight"
 authors = ["Photon Contributors"]
 license = "MIT"
@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-shell = "2"
 tauri-plugin-notification = "2"
 

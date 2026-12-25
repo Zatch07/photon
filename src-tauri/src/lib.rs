@@ -7,11 +7,12 @@ pub mod net;
 pub mod sidecar;
 pub mod state;
 pub mod storage;
+pub mod tray;
 pub mod updater;
 
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
@@ -64,8 +65,13 @@ pub fn run() {
             let pending_arc = Arc::clone(&state.pending_sessions);
             let active_arc = Arc::clone(&state.active_session);
             let tunnel_arc = Arc::clone(&state.client_tunnel);
+            let host_conn_arc = Arc::clone(&state.host_tunnel_conn);
             let sidecars_arc = Arc::clone(&state.sidecars);
             app.manage(state);
+
+            if let Err(err) = tray::setup_tray(app.handle()) {
+                tracing::warn!(%err, "System tray could not be initialized");
+            }
 
             // Spawn the iroh Endpoint & Router asynchronously so the window opens immediately.
             let handle = app.handle().clone();
@@ -78,6 +84,7 @@ pub fn run() {
                     pending_arc,
                     active_arc,
                     tunnel_arc,
+                    host_conn_arc,
                     sidecars_arc,
                     relay_override.clone(),
                 )
@@ -113,6 +120,7 @@ pub fn run() {
             commands::list_friends,
             commands::refresh_presence,
             commands::remove_friend,
+            commands::update_friend_permissions,
             commands::list_friend_requests,
             commands::send_friend_request,
             commands::retry_friend_request,
@@ -125,6 +133,7 @@ pub fn run() {
             commands::send_session_request,
             commands::respond_session_request,
             commands::report_client_input,
+            commands::send_chat_message,
             commands::stop_session,
             commands::get_dependency_status,
             commands::install_dependencies,
@@ -135,6 +144,20 @@ pub fn run() {
             commands::get_logs,
             commands::clear_logs,
         ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let is_quitting = window
+                    .app_handle()
+                    .try_state::<AppState>()
+                    .map(|s| s.is_quitting())
+                    .unwrap_or(false);
+                if !is_quitting {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    let _ = window.app_handle().emit("photon://hidden-to-tray", ());
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("failed to build Photon Tauri application");
 

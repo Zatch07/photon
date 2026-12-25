@@ -2,11 +2,11 @@ import { api, listenEvent } from "./api.js";
 import { applyRemoteInput, unmountInputCheck } from "./components/input-check.js";
 import { openSessionModal } from "./components/session-modal.js";
 import { openSetupModal } from "./components/setup-modal.js";
-import { renderDashboard } from "./pages/dashboard.js";
+import { appendChatMessage, renderDashboard, updateTelemetryUI } from "./pages/dashboard.js";
 import { renderFriends } from "./pages/friends.js";
 import { appendLogEntry, renderLogs } from "./pages/logs.js";
 import { renderSettings } from "./pages/settings.js";
-import { copyFriendCode, shortId, showToast, store } from "./state.js";
+import { copyFriendCode, EMPTY_TELEMETRY, saveLastPeer, shortId, showToast, store } from "./state.js";
 
 const pageRoot = document.getElementById("page-root");
 const ROUTE_INDEX = { dashboard: 0, friends: 1, logs: 2, settings: 3 };
@@ -214,13 +214,46 @@ async function subscribeBackendEvents() {
   });
 
   await listenEvent("photon://session-state", (session) => {
+    const prevId = store.activeSession?.sessionId || null;
     store.activeSession = session || null;
+    if (session?.role === "client" && session.peerEndpointId) {
+      saveLastPeer(session.peerEndpointId, session.peerUsername);
+    }
     if (!session || !session.tunnelActive) {
       store.remoteInput = { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false };
+      store.telemetry = { ...EMPTY_TELEMETRY };
+    }
+    if (!session || (prevId && session.sessionId !== prevId)) {
+      store.chatMessages = [];
     }
     updateTopbar();
     if (store.route === "dashboard") {
       renderCurrentPage(false);
+    }
+  });
+
+  await listenEvent("photon://telemetry", (payload) => {
+    store.telemetry = {
+      connected: Boolean(payload?.connected),
+      pathKind: payload?.pathKind || "unknown",
+      rttMs: typeof payload?.rttMs === "number" ? payload.rttMs : null,
+      txMbps: typeof payload?.txMbps === "number" ? payload.txMbps : 0,
+      rxMbps: typeof payload?.rxMbps === "number" ? payload.rxMbps : 0,
+      relayUrl: payload?.relayUrl || null,
+    };
+    if (store.route === "dashboard") {
+      updateTelemetryUI(store.telemetry);
+    }
+  });
+
+  await listenEvent("photon://chat-message", (msg) => {
+    if (!msg?.text) return;
+    store.chatMessages.push(msg);
+    if (store.chatMessages.length > 50) store.chatMessages.shift();
+    if (store.route === "dashboard" && store.activeSession) {
+      appendChatMessage(msg);
+    } else if (!msg.fromSelf) {
+      showToast(`${msg.sender}: ${msg.text.slice(0, 60)}`);
     }
   });
 

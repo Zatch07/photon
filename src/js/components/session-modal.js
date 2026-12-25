@@ -1,5 +1,5 @@
 import { api } from "../api.js";
-import { escapeHtml, showToast } from "../state.js";
+import { escapeHtml, showToast, store } from "../state.js";
 
 const SHIELD_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
 
@@ -10,11 +10,15 @@ export function openSessionModal(prompt, onClose) {
   const backdrop = document.getElementById("modal-root");
   if (!backdrop) return;
 
-  const perms = prompt.suggestedPermissions || {
-    gamepad: true,
-    mouse: true,
-    keyboard: true,
-  };
+  const friend = store.friends.find((f) => f.endpointId === prompt.peerEndpointId);
+  const perms = prompt.suggestedPermissions ||
+    friend?.defaultPermissions || {
+      gamepad: true,
+      mouse: true,
+      keyboard: true,
+    };
+  const st = store.settings?.streaming || {};
+  const presetText = `${st.resolution?.height || 1080}p · ${st.fps || 60} FPS · ${Math.round((st.bitrateKbps || 20000) / 1000)} Mbps`;
 
   backdrop.innerHTML = `
     <div class="modal-card">
@@ -25,6 +29,7 @@ export function openSessionModal(prompt, onClose) {
           <p class="page-subtitle">
             <strong>${escapeHtml(prompt.peerUsername)}</strong> wants to connect to this PC.
           </p>
+          <span class="badge mono" style="margin-top: 6px;">${escapeHtml(presetText)}</span>
         </div>
       </div>
 
@@ -40,6 +45,10 @@ export function openSessionModal(prompt, onClose) {
         <label class="checkbox-row">
           <input id="perm-keyboard" type="checkbox" ${perms.keyboard ? "checked" : ""} />
           <span>Allow Keyboard input</span>
+        </label>
+        <label class="checkbox-row" style="border-style: dashed;">
+          <input id="perm-remember" type="checkbox" />
+          <span>Remember these permissions for ${escapeHtml(prompt.peerUsername)}</span>
         </label>
       </div>
 
@@ -95,9 +104,24 @@ export function openSessionModal(prompt, onClose) {
   acceptBtn?.addEventListener("click", async () => {
     if (handled) return;
     handled = true;
+    const permsToSend = readPermissions();
+    const shouldRemember = Boolean(backdrop.querySelector("#perm-remember")?.checked);
     setBusy(true, "Starting Sunshine…");
     try {
-      await api.respondSessionRequest(prompt.sessionId, true, readPermissions());
+      if (shouldRemember && prompt.peerEndpointId) {
+        try {
+          const updated = await api.updateFriendPermissions(
+            prompt.peerEndpointId,
+            permsToSend,
+            Boolean(friend?.autoAccept)
+          );
+          const idx = store.friends.findIndex((f) => f.endpointId === updated.endpointId);
+          if (idx >= 0) store.friends[idx] = updated;
+        } catch {
+          // Non-fatal: still accept the session.
+        }
+      }
+      await api.respondSessionRequest(prompt.sessionId, true, permsToSend);
       showToast("Session accepted! Waiting for friend…", "success");
     } catch (err) {
       showToast(String(err), "error");

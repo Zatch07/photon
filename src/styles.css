@@ -1400,6 +1400,195 @@ select,
   color: #f59e0b;
 }
 
+/* Live Telemetry Badges */
+.micro-badge.is-direct {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.micro-badge.is-relay {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.badge-warn {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+/* Quick Host Quality Strip */
+.quick-quality-card {
+  padding: 12px 16px;
+  margin-bottom: 14px;
+}
+
+.quick-quality-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 9px;
+}
+
+.quick-quality-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.quick-quality-summary {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.quick-quality-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pill-group {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-interactive);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.pill-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pill-btn:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.pill-btn.active {
+  color: var(--mode-accent);
+  background: var(--mode-glow);
+  border-color: var(--mode-border);
+}
+
+/* Per-friend default permissions & Trusted Auto-Accept */
+.friend-settings-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.friend-settings-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.friend-perms-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.auto-accept-label {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+/* Encrypted Quick Chat inside Active Session Banner */
+.chat-panel {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-log {
+  max-height: 140px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--bg-interactive);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.chat-empty {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.chat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.chat-row.is-self {
+  background: var(--mode-glow);
+}
+
+.chat-meta {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chat-sender {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--mode-accent);
+  flex-shrink: 0;
+}
+
+.chat-text {
+  font-size: 12px;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.chat-copy-btn {
+  padding: 2px 7px;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.chat-form {
+  display: flex;
+  gap: 6px;
+}
+
+.chat-form .input {
+  flex: 1;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
 .input-check-title {
   font-size: 13px;
   font-weight: 650;

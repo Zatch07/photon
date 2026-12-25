@@ -5,7 +5,7 @@ pub mod tunnel;
 
 use std::sync::Arc;
 
-use iroh::{endpoint::presets, protocol::Router, Endpoint, RelayMode, RelayUrl};
+use iroh::{endpoint::presets, endpoint::Connection, protocol::Router, Endpoint, RelayMode, RelayUrl};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 
@@ -65,6 +65,7 @@ pub async fn start_network(
     pending_sessions: Arc<PendingSessions>,
     active_session: Arc<RwLock<Option<ActiveSession>>>,
     client_tunnel: Arc<RwLock<Option<TunnelHandle>>>,
+    host_tunnel_conn: Arc<RwLock<Option<Connection>>>,
     sidecars: Arc<SidecarManager>,
     custom_relay_url: Option<String>,
 ) -> AppResult<NetworkHandle> {
@@ -104,7 +105,12 @@ pub async fn start_network(
         client_tunnel,
         sidecars,
     );
-    let tunnel_handler = TunnelHandler::new(app.clone(), Arc::clone(&storage), active_session);
+    let tunnel_handler = TunnelHandler::new(
+        app.clone(),
+        Arc::clone(&storage),
+        active_session,
+        host_tunnel_conn,
+    );
 
     let router = Router::builder(endpoint.clone())
         .accept(CONTROL_ALPN, control_handler)

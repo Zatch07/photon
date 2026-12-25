@@ -13,7 +13,7 @@ use tokio::sync::RwLock;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AppMode, IncomingSessionPrompt, InputPermissions, PresenceStatus,
+    AppMode, IncomingSessionPrompt, PresenceStatus,
 };
 use crate::net::presence::{PresenceTracker, PresenceUpdatePayload, EVENT_PRESENCE_UPDATED};
 use crate::net::protocol::{
@@ -278,31 +278,88 @@ impl ControlHandler {
                     )));
                 }
 
-                let rx = self
-                    .pending_sessions
-                    .insert(session_id.clone(), username.clone());
-                let prompt = IncomingSessionPrompt {
-                    session_id: session_id.clone(),
-                    peer_endpoint_id: remote_str.clone(),
-                    peer_username: username.clone(),
-                    requested_mode: requester_mode,
-                    suggested_permissions: InputPermissions::default(),
-                };
+                let friend_record = self.storage.get_friend(&remote_str).ok().flatten();
+                let saved_permissions = friend_record
+                    .as_ref()
+                    .map(|f| f.default_permissions)
+                    .unwrap_or_default();
+                let is_auto_accept = friend_record
+                    .as_ref()
+                    .map(|f| f.auto_accept)
+                    .unwrap_or(false);
 
-                let _ = self.app.emit(EVENT_SESSION_REQUEST, &prompt);
-                notify(
-                    &self.app,
-                    "Photon — Incoming Session Request",
-                    &format!("{username} wants to connect. Review input permissions in Photon."),
-                );
+                let response = if is_auto_accept {
+                    let settings = match self.storage.get_settings() {
+                        Ok(s) => s,
+                        Err(err) => {
+                            return Ok(Some(ControlMessage::SessionResponse(
+                                SessionResponse::Declined {
+                                    session_id,
+                                    reason: Some(format!("Host failed to load settings: {err}")),
+                                },
+                            )));
+                        }
+                    };
+                    match self
+                        .sidecars
+                        .start_sunshine_host(
+                            &self.app,
+                            saved_permissions,
+                            &settings.streaming,
+                            &settings.excluded_audio_apps,
+                            username.clone(),
+                        )
+                        .await
+                    {
+                        Ok(pin) => {
+                            tracing::info!(peer = %remote_str, user = %username, "Auto-accepted trusted friend session");
+                            notify(
+                                &self.app,
+                                "Photon — Trusted Friend Connected",
+                                &format!("{username} auto-connected with your saved permissions."),
+                            );
+                            SessionResponse::Accepted {
+                                session_id: session_id.clone(),
+                                permissions: saved_permissions,
+                                pairing_pin: Some(pin),
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(%err, "Sunshine failed to launch for auto-accepted friend");
+                            let _ = self.app.emit("photon://sidecar-warning", err.to_string());
+                            SessionResponse::Declined {
+                                session_id: session_id.clone(),
+                                reason: Some(format!("Host failed to start Sunshine: {err}")),
+                            }
+                        }
+                    }
+                } else {
+                    let rx = self
+                        .pending_sessions
+                        .insert(session_id.clone(), username.clone());
+                    let prompt = IncomingSessionPrompt {
+                        session_id: session_id.clone(),
+                        peer_endpoint_id: remote_str.clone(),
+                        peer_username: username.clone(),
+                        requested_mode: requester_mode,
+                        suggested_permissions: saved_permissions,
+                    };
 
-                let response = match tokio::time::timeout(SESSION_APPROVAL_TIMEOUT, rx).await {
-                    Ok(Ok(reply)) => reply,
-                    _ => {
-                        self.pending_sessions.remove(&session_id);
-                        SessionResponse::Declined {
-                            session_id: session_id.clone(),
-                            reason: Some("Session request timed out.".into()),
+                    let _ = self.app.emit(EVENT_SESSION_REQUEST, &prompt);
+                    notify(
+                        &self.app,
+                        "Photon — Incoming Session Request",
+                        &format!("{username} wants to connect. Review input permissions in Photon."),
+                    );
+
+                    match tokio::time::timeout(SESSION_APPROVAL_TIMEOUT, rx).await {
+                        Ok(Ok(reply)) => reply,
+                        _ => {
+                            self.pending_sessions.remove(&session_id);
+                            SessionResponse::Declined {
+                                session_id: session_id.clone(),
+                                reason: Some("Session request timed out.".into()),
+                            }
                         }
                     }
                 };

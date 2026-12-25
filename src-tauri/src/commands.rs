@@ -8,18 +8,18 @@ use crate::audio;
 use crate::error::{AppError, AppResult};
 use crate::logging::{LogStore, LogsSnapshot};
 use crate::models::{
-    ActiveSessionInfo, AppMode, AppSettings, AudioAppStream, BootstrapPayload, DependencyStatus,
-    Friend, FriendRequestRecord, IdentityInfo, InputActivityPayload, InputPermissions,
-    NetworkStatusPayload, PresenceStatus, SendFriendRequestResult, SessionRequestOutcome,
-    UpdateCheckResult, UpdateInstallResult,
+    ActiveSessionInfo, AppMode, AppSettings, AudioAppStream, BootstrapPayload, ChatMessagePayload,
+    DependencyStatus, Friend, FriendRequestRecord, IdentityInfo, InputActivityPayload,
+    InputPermissions, NetworkStatusPayload, PresenceStatus, SendFriendRequestResult,
+    SessionRequestOutcome, UpdateCheckResult, UpdateInstallResult,
 };
 use crate::net::control;
 use crate::net::presence::sweep_presence;
 use crate::net::protocol::SessionResponse;
 use crate::net::start_network;
 use crate::net::tunnel::{
-    detect_external_sunshine_conflict, preflight_client_ports, start_client_tunnel,
-    stop_external_sunshine, EVENT_SESSION_STATE,
+    detect_external_sunshine_conflict, make_chat_payload, preflight_client_ports,
+    send_chat_on_connection, start_client_tunnel, stop_external_sunshine, EVENT_SESSION_STATE,
 };
 use crate::sidecar::deps;
 use crate::state::{ActiveSession, AppState};
@@ -122,6 +122,25 @@ pub async fn remove_friend(state: State<'_, AppState>, endpoint_id: String) -> A
     state.storage.remove_friend(&endpoint_id)?;
     state.presence.remove(&endpoint_id).await;
     Ok(())
+}
+
+/// Saves default input permissions and trusted auto-accept setting for a friend.
+#[tauri::command]
+pub async fn update_friend_permissions(
+    state: State<'_, AppState>,
+    endpoint_id: String,
+    permissions: InputPermissions,
+    auto_accept: bool,
+) -> AppResult<Friend> {
+    let mut friend =
+        state
+            .storage
+            .update_friend_permissions(&endpoint_id, permissions, auto_accept)?;
+    let with_presence = state.presence.apply_to_friends(vec![friend.clone()]).await;
+    if let Some(updated) = with_presence.into_iter().next() {
+        friend = updated;
+    }
+    Ok(friend)
 }
 
 /// Lists pending incoming and outgoing friend requests.
@@ -292,6 +311,7 @@ pub async fn update_settings(
             Arc::clone(&state.pending_sessions),
             Arc::clone(&state.active_session),
             Arc::clone(&state.client_tunnel),
+            Arc::clone(&state.host_tunnel_conn),
             Arc::clone(&state.sidecars),
             updated.custom_relay_url.clone(),
         )
@@ -395,7 +415,14 @@ pub async fn send_session_request(
         } => {
             // Establish the Client-side 127.0.0.1 TCP+UDP QUIC tunnel immediately.
             // If a local port conflict occurred after approval, notify Host so it never hangs on "Negotiating".
-            let tunnel = match start_client_tunnel(&ep, &endpoint_id).await {
+            let tunnel = match start_client_tunnel(
+                app.clone(),
+                &ep,
+                &endpoint_id,
+                peer_username.clone(),
+            )
+            .await
+            {
                 Ok(t) => t,
                 Err(err) => {
                     tracing::error!(%err, "Failed to start local client tunnel; notifying Host");
@@ -543,6 +570,34 @@ pub async fn report_client_input(
     Ok(())
 }
 
+/// Sends an encrypted quick chat / clipboard message over the active QUIC tunnel.
+#[tauri::command]
+pub async fn send_chat_message(
+    state: State<'_, AppState>,
+    text: String,
+) -> AppResult<ChatMessagePayload> {
+    let trimmed = text.trim().to_owned();
+    let my_name = state
+        .storage
+        .get_identity()
+        .map(|i| i.username)
+        .unwrap_or_else(|_| "Me".into());
+
+    if let Some(tunnel) = state.client_tunnel.read().await.as_ref() {
+        tunnel.send_chat(&trimmed)?;
+        return Ok(make_chat_payload(my_name, trimmed, true));
+    }
+
+    if let Some(conn) = state.host_tunnel_conn.read().await.as_ref() {
+        send_chat_on_connection(conn, &trimmed)?;
+        return Ok(make_chat_payload(my_name, trimmed, true));
+    }
+
+    Err(AppError::Conflict(
+        "Connect to a friend before sending quick chat messages.".into(),
+    ))
+}
+
 /// Disconnects the active session, tears down the QUIC tunnel, and notifies the peer.
 #[tauri::command]
 pub async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
@@ -551,6 +606,7 @@ pub async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> AppResu
     if let Some(tunnel) = state.client_tunnel.write().await.take() {
         tunnel.stop();
     }
+    *state.host_tunnel_conn.write().await = None;
     state.sidecars.stop_all();
 
     if let Some(session) = active {
@@ -626,6 +682,9 @@ pub async fn install_update(
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+            if let Some(state) = tauri::Manager::try_state::<AppState>(&app_handle) {
+                state.request_quit();
+            }
             app_handle.exit(0);
         });
     }
