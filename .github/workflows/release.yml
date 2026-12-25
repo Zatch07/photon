@@ -2,7 +2,6 @@ name: Build & Release Photon
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -11,6 +10,10 @@ on:
         required: false
         type: boolean
         default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
