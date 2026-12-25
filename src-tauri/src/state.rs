@@ -17,9 +17,6 @@ use crate::net::NetworkHandle;
 use crate::sidecar::SidecarManager;
 use crate::storage::Storage;
 
-/// Maximum simultaneous friends connected to a Host (matches XInput's 4-controller limit).
-pub const MAX_HOST_SESSIONS: usize = 4;
-
 /// Shared application state managed by Tauri.
 pub struct AppState {
     pub storage: Arc<Storage>,

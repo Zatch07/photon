@@ -578,6 +578,7 @@ pub async fn respond_session_request(
                 effective_perms,
                 &settings.streaming,
                 &settings.excluded_audio_apps,
+                &settings.gamepad_mode,
                 peer_name,
                 already_hosting,
             )

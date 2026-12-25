@@ -185,6 +185,16 @@ pub struct AppSettings {
     /// PipeWire application names / node names excluded from host audio capture.
     pub excluded_audio_apps: Vec<String>,
     pub default_mode: AppMode,
+    /// Optional cap on simultaneous Host connections (`None` = Unlimited, scales with bandwidth).
+    #[serde(default)]
+    pub max_host_sessions: Option<u32>,
+    /// Sunshine virtual gamepad emulation mode: `"auto"`, `"x360"`, or `"ds4"`.
+    #[serde(default = "default_gamepad_mode")]
+    pub gamepad_mode: String,
+}
+
+fn default_gamepad_mode() -> String {
+    "auto".to_owned()
 }
 
 /// A running Linux PipeWire audio stream shown in Settings -> App Audio Muting.

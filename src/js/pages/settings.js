@@ -127,6 +127,26 @@ export function renderSettings(root, { rerender, updateTopbar }) {
               ).join("")}
             </select>
           </div>
+          <div class="field">
+            <label for="setting-max-sessions">Max Connected Friends (Host)</label>
+            <select id="setting-max-sessions" class="select">
+              <option value="" ${!s.maxHostSessions ? "selected" : ""}>Unlimited (bandwidth-based)</option>
+              ${[1, 2, 4, 6, 8, 12, 16]
+                .map(
+                  (n) =>
+                    `<option value="${n}" ${Number(s.maxHostSessions) === n ? "selected" : ""}>${n} ${n === 1 ? "friend" : "friends"}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="setting-gamepad-mode">Host Gamepad Emulation</label>
+            <select id="setting-gamepad-mode" class="select">
+              <option value="auto" ${(s.gamepadMode || "auto") === "auto" ? "selected" : ""}>Auto (recommended)</option>
+              <option value="x360" ${s.gamepadMode === "x360" ? "selected" : ""}>Xbox 360 / XInput (max 4 on Windows)</option>
+              <option value="ds4" ${s.gamepadMode === "ds4" ? "selected" : ""}>DualShock 4 / DS4 (up to 16 players)</option>
+            </select>
+          </div>
         </div>
       </section>
 
@@ -268,6 +288,9 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     const bitrateKbps = Number(root.querySelector("#setting-bitrate").value) || 20000;
     const [widthStr, heightStr] = root.querySelector("#setting-resolution").value.split("x");
     const fps = Number(root.querySelector("#setting-fps").value) || 60;
+    const rawMax = root.querySelector("#setting-max-sessions")?.value || "";
+    const maxHostSessions = rawMax ? Number(rawMax) : null;
+    const gamepadMode = root.querySelector("#setting-gamepad-mode")?.value || "auto";
 
     try {
       const updated = await api.updateSettings({
@@ -280,6 +303,8 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         },
         excludedAudioApps: store.settings.excludedAudioApps,
         defaultMode: store.mode,
+        maxHostSessions,
+        gamepadMode,
       });
       store.settings = updated;
       store.identity.username = updated.username;

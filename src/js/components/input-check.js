@@ -25,13 +25,14 @@ let remoteHandler = null;
 /**
  * Returns the HTML markup for the compact Input Check strip rendered on the Dashboard.
  */
-export function inputCheckMarkup({ mode = "client", session = null, sessions = [] } = {}) {
+export function inputCheckMarkup({ mode = "client", session = null, sessions = [], maxHostSessions = null } = {}) {
   const activeList = mode === "host" ? (sessions?.length ? sessions : session ? [session] : []) : [];
   const showingMulti = mode === "host" && activeList.length > 1;
   const showingRemote = mode === "host" && activeList.length >= 1;
 
   if (showingMulti) {
     const anyLive = activeList.some((s) => s.tunnelActive);
+    const capLabel = maxHostSessions ? `${activeList.length}/${maxHostSessions}` : `${activeList.length}`;
     return `
       <section class="card input-check-card is-remote" id="input-check-card">
         <div class="input-check-header">
@@ -39,7 +40,7 @@ export function inputCheckMarkup({ mode = "client", session = null, sessions = [
             <h3 class="input-check-title">Input Check</h3>
             <p class="input-check-sub">Live per-player input activity from ${activeList.length} connected friends over QUIC.</p>
           </div>
-          <span class="badge ${anyLive ? "badge-accent" : ""} input-source-badge" id="input-source-badge">Co-op: ${activeList.length}/4</span>
+          <span class="badge ${anyLive ? "badge-accent" : ""} input-source-badge" id="input-source-badge">Co-op: ${capLabel}</span>
         </div>
         <div class="multi-input-list">
           ${activeList

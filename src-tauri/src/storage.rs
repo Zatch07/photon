@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS settings (
     resolution_height  INTEGER NOT NULL DEFAULT 1080,
     fps                INTEGER NOT NULL DEFAULT 60,
     default_mode       TEXT NOT NULL DEFAULT 'client',
+    max_host_sessions  INTEGER,
+    gamepad_mode       TEXT NOT NULL DEFAULT 'auto',
     updated_at         TEXT NOT NULL
 );
 
@@ -120,6 +122,21 @@ impl Storage {
         if !req_cols.iter().any(|name| name == "nickname") {
             conn.execute("ALTER TABLE friend_requests ADD COLUMN nickname TEXT", [])?;
         }
+
+        let mut set_stmt = conn.prepare("PRAGMA table_info(settings)")?;
+        let set_cols: Vec<String> = set_stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(set_stmt);
+        if !set_cols.iter().any(|name| name == "max_host_sessions") {
+            conn.execute("ALTER TABLE settings ADD COLUMN max_host_sessions INTEGER", [])?;
+        }
+        if !set_cols.iter().any(|name| name == "gamepad_mode") {
+            conn.execute(
+                "ALTER TABLE settings ADD COLUMN gamepad_mode TEXT NOT NULL DEFAULT 'auto'",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -202,7 +219,7 @@ impl Storage {
     /// Returns full persisted application settings.
     pub fn get_settings(&self) -> AppResult<AppSettings> {
         let conn = self.lock_conn()?;
-        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str): (
+        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode): (
             String,
             Option<String>,
             u32,
@@ -210,8 +227,10 @@ impl Storage {
             u32,
             u32,
             String,
+            Option<u32>,
+            String,
         ) = conn.query_row(
-            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode
+            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode
              FROM settings WHERE id = 1",
             [],
             |r| {
@@ -223,6 +242,8 @@ impl Storage {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
                 ))
             },
         )?;
@@ -243,6 +264,8 @@ impl Storage {
             },
             excluded_audio_apps,
             default_mode: parse_mode(&mode_str),
+            max_host_sessions: max_sessions.filter(|&n| n > 0).map(|n| n.clamp(1, 64)),
+            gamepad_mode: normalize_gamepad_mode(&gamepad_mode),
         })
     }
 
@@ -278,6 +301,8 @@ impl Storage {
         let width = next.streaming.resolution.width.max(640);
         let height = next.streaming.resolution.height.max(360);
         let mode_str = mode_to_str(next.default_mode);
+        let max_host_sessions = next.max_host_sessions.filter(|&n| n > 0).map(|n| n.clamp(1, 64));
+        let gamepad_mode = normalize_gamepad_mode(&next.gamepad_mode);
         let now = Utc::now().to_rfc3339();
 
         let mut conn = self.lock_conn()?;
@@ -291,9 +316,11 @@ impl Storage {
                  resolution_height = ?5,
                  fps = ?6,
                  default_mode = ?7,
-                 updated_at = ?8
+                 max_host_sessions = ?8,
+                 gamepad_mode = ?9,
+                 updated_at = ?10
              WHERE id = 1",
-            params![username, relay_url, bitrate, width, height, fps, mode_str, now],
+            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, now],
         )?;
 
         tx.execute("DELETE FROM excluded_audio_apps", [])?;
@@ -808,6 +835,14 @@ fn row_to_friend(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
         },
         auto_accept: r.get::<_, i64>(8)? != 0,
     })
+}
+
+fn normalize_gamepad_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "x360" => "x360".to_owned(),
+        "ds4" => "ds4".to_owned(),
+        _ => "auto".to_owned(),
+    }
 }
 
 fn mode_to_str(mode: AppMode) -> &'static str {

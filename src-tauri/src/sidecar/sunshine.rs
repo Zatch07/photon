@@ -56,6 +56,7 @@ pub fn render_sunshine_config(
     permissions: InputPermissions,
     streaming: &StreamingSettings,
     virtual_sink: Option<&str>,
+    gamepad_mode: &str,
     credentials_file: &Path,
     state_file: &Path,
     log_path: &Path,
@@ -63,11 +64,17 @@ pub fn render_sunshine_config(
     cert_file: &Path,
     apps_file: &Path,
 ) -> String {
+    let gp = match gamepad_mode.trim().to_ascii_lowercase().as_str() {
+        "x360" => "x360",
+        "ds4" => "ds4",
+        _ => "auto",
+    };
     let mut lines = vec![
         "sunshine_name = Photon".to_owned(),
         "bind_address = 127.0.0.1".to_owned(),
         "upnp = disabled".to_owned(),
         format!("controller = {}", bool_flag(permissions.gamepad)),
+        format!("gamepad = {gp}"),
         format!("keyboard = {}", bool_flag(permissions.keyboard)),
         format!("mouse = {}", bool_flag(permissions.mouse)),
         format!("max_bitrate = {}", streaming.bitrate_kbps),
@@ -93,6 +100,7 @@ pub fn prepare_sunshine_files(
     permissions: InputPermissions,
     streaming: &StreamingSettings,
     virtual_sink: Option<&str>,
+    gamepad_mode: &str,
 ) -> AppResult<(PathBuf, SunshineCredentials)> {
     let creds_dir = runtime_dir.join(SUNSHINE_CREDS_DIR);
     std::fs::create_dir_all(&creds_dir)?;
@@ -110,6 +118,7 @@ pub fn prepare_sunshine_files(
         permissions,
         streaming,
         virtual_sink,
+        gamepad_mode,
         &state_creds_path,
         &state_path,
         &log_path,

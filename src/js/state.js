@@ -45,6 +45,8 @@ export const store = {
     },
     excludedAudioApps: [],
     defaultMode: "client",
+    maxHostSessions: null,
+    gamepadMode: "auto",
   },
   friends: [],
   friendRequests: [],

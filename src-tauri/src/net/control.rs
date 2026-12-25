@@ -23,7 +23,7 @@ use crate::net::protocol::{
 use crate::net::tunnel::TunnelHandle;
 use crate::net::CONTROL_ALPN;
 use crate::sidecar::SidecarManager;
-use crate::state::{emit_sessions_state, sessions_snapshot, ActiveSession, PendingSessions, MAX_HOST_SESSIONS};
+use crate::state::{emit_sessions_state, sessions_snapshot, ActiveSession, PendingSessions};
 use crate::storage::Storage;
 
 pub const EVENT_FRIEND_REQUEST: &str = "photon://friend-request";
@@ -275,21 +275,28 @@ impl ControlHandler {
                     )));
                 }
 
-                // Allow up to MAX_HOST_SESSIONS (4) concurrent friends for split-screen co-op.
+                // Unlimited by default; respect optional Host connection limit from Settings.
                 let (existing_count, existing_perms, is_reconnecting) = {
                     let guard = self.active_sessions.read().await;
                     let shared = guard.values().next().map(|s| s.permissions);
                     (guard.len(), shared, guard.contains_key(&remote_str))
                 };
-                if !is_reconnecting && existing_count >= MAX_HOST_SESSIONS {
-                    return Ok(Some(ControlMessage::SessionResponse(
-                        SessionResponse::Declined {
-                            session_id,
-                            reason: Some(format!(
-                                "Host is full ({MAX_HOST_SESSIONS}/{MAX_HOST_SESSIONS} friends connected)."
-                            )),
-                        },
-                    )));
+                let max_sessions = self
+                    .storage
+                    .get_settings()
+                    .ok()
+                    .and_then(|s| s.max_host_sessions);
+                if let Some(limit) = max_sessions {
+                    if !is_reconnecting && existing_count >= limit as usize {
+                        return Ok(Some(ControlMessage::SessionResponse(
+                            SessionResponse::Declined {
+                                session_id,
+                                reason: Some(format!(
+                                    "Host is full ({limit}/{limit} friends connected)."
+                                )),
+                            },
+                        )));
+                    }
                 }
 
                 let permissions_locked = existing_perms.is_some() && !is_reconnecting;
@@ -328,6 +335,7 @@ impl ControlHandler {
                             saved_permissions,
                             &settings.streaming,
                             &settings.excluded_audio_apps,
+                            &settings.gamepad_mode,
                             display_username.clone(),
                             existing_count > 0,
                         )

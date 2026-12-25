@@ -143,8 +143,9 @@ export function renderDashboard(root, { navigate, rerender }) {
   const session = sessions[0] || null;
   const hasAnySession = sessions.length > 0;
   const connectedPeerIds = new Set(sessions.map((s) => s.peerEndpointId));
-  const MAX_HOST_SESSIONS = 4;
-  const hostFull = isHost && sessions.length >= MAX_HOST_SESSIONS;
+  const maxHostSessions = store.settings?.maxHostSessions || null;
+  const hostFull = isHost && Boolean(maxHostSessions) && sessions.length >= maxHostSessions;
+  const coopLabel = maxHostSessions ? `${sessions.length}/${maxHostSessions}` : `${sessions.length}`;
   const telemetry = store.telemetry || EMPTY_TELEMETRY;
   const onlineCount = store.friends.filter((f) => f.status === "online").length;
   const reconnectFriend =
@@ -219,7 +220,7 @@ export function renderDashboard(root, { navigate, rerender }) {
         ${
           sessions.length > 1
             ? `<div class="sessions-head">
-                 <span class="badge badge-accent">Co-op Active · ${sessions.length}/${MAX_HOST_SESSIONS} Friends</span>
+                 <span class="badge badge-accent">Co-op Active · ${coopLabel} Friends</span>
                  <button id="disconnect-all-btn" class="btn btn-danger btn-sm" type="button">Disconnect All</button>
                </div>`
             : ""
@@ -356,7 +357,7 @@ export function renderDashboard(root, { navigate, rerender }) {
                   : isHost
                     ? online
                       ? hostFull
-                        ? "Host Full (4/4)"
+                        ? `Host Full (${maxHostSessions}/${maxHostSessions})`
                         : friend.autoAccept
                           ? "Auto-Accept Ready"
                           : "Waiting for request"
@@ -441,7 +442,7 @@ export function renderDashboard(root, { navigate, rerender }) {
                   : ""
             }">${formatPathLabel(telemetry)}</span>
             <span class="micro-badge">Whitelist Only</span>
-            ${isHost && sessions.length > 0 ? `<span class="micro-badge is-direct">Co-op: ${sessions.length}/${MAX_HOST_SESSIONS}</span>` : ""}
+            ${isHost && sessions.length > 0 ? `<span class="micro-badge is-direct">Co-op: ${coopLabel}</span>` : ""}
           </div>
         </div>
       </div>
@@ -461,7 +462,7 @@ export function renderDashboard(root, { navigate, rerender }) {
 
     ${quickQualityCard}
     ${conflictBanner}
-    ${inputCheckMarkup({ mode: store.mode, session, sessions })}
+    ${inputCheckMarkup({ mode: store.mode, session, sessions, maxHostSessions })}
     ${activeSessionBanner}
     ${friendsMarkup}
   `;

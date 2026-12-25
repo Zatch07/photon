@@ -101,6 +101,7 @@ impl SidecarManager {
         permissions: InputPermissions,
         streaming: &StreamingSettings,
         excluded_audio_apps: &[String],
+        gamepad_mode: &str,
         peer_username: String,
         keep_alive_if_running: bool,
     ) -> AppResult<String> {
@@ -135,6 +136,7 @@ impl SidecarManager {
                 permissions,
                 streaming,
                 None,
+                gamepad_mode,
             )?;
             creds
         } else {
@@ -161,6 +163,7 @@ impl SidecarManager {
                 permissions,
                 streaming,
                 virtual_sink.as_deref(),
+                gamepad_mode,
             )?;
 
             let conf_arg = conf_path.to_string_lossy().to_string();
