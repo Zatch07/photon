@@ -22,12 +22,20 @@ export function renderSettings(root, { rerender, updateTopbar }) {
   const currentRes = `${s.streaming.resolution.width}x${s.streaming.resolution.height}`;
   const excludedSet = new Set(s.excludedAudioApps || []);
 
-  const isWindows = /Win/i.test(navigator.platform || navigator.userAgent || "");
+  const ua = navigator.platform || navigator.userAgent || "";
+  const isWindows = /Win/i.test(ua);
+  const isMac = /Mac/i.test(ua);
   const combinedApps = new Map();
   for (const app of store.audioApps || []) {
     combinedApps.set(app.name, {
       name: app.name,
-      meta: app.binary || (isWindows ? "Active Windows audio session" : "PipeWire stream"),
+      meta:
+        app.binary ||
+        (isWindows
+          ? "Active Windows audio session"
+          : isMac
+            ? "Running macOS app"
+            : "PipeWire audio stream"),
       excluded: excludedSet.has(app.name),
     });
   }
@@ -37,6 +45,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     }
   }
   const appRows = Array.from(combinedApps.values());
+  const availableToPick = (store.audioApps || []).filter((a) => !excludedSet.has(a.name));
 
   root.innerHTML = `
     <div class="page-header">
@@ -161,12 +170,20 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     <section class="card">
       <div class="session-banner-top" style="margin-bottom: 8px;">
         <div>
-          <h2 class="card-title">${isWindows ? "App Audio Muting" : "App Audio Muting (Linux PipeWire)"}</h2>
+          <h2 class="card-title">${
+            isWindows
+              ? "App Audio Muting"
+              : isMac
+                ? "App Audio Muting (macOS)"
+                : "App Audio Muting (Linux PipeWire)"
+          }</h2>
           <p class="card-desc" style="margin-bottom: 0;">
             ${
               isWindows
                 ? "Select running apps to mute during Host sessions (automatically unmuted when the session ends). Note: Windows session muting silences the app locally too — no drivers or Admin needed."
-                : "Exclude voice apps (e.g. Discord) from Sunshine's <code>photon_capture</code> virtual sink so friends don't hear echo."
+                : isMac
+                  ? "Select running apps to exclude. Note: true per-app audio muting on macOS needs BlackHole 2ch or a future Core Audio Process Tap helper."
+                  : "Exclude voice apps (e.g. <code>discord-canary</code>) from Sunshine's <code>photon_capture</code> sink while a loopback keeps them playing on your headphones — zero echo for friends."
             }
           </p>
         </div>
@@ -176,15 +193,40 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         </button>
       </div>
 
+      <div class="form-row" style="margin-bottom: 10px;">
+        <select id="audio-app-select" class="select" style="flex: 1;" ${availableToPick.length === 0 ? "disabled" : ""}>
+          ${
+            availableToPick.length === 0
+              ? `<option value="">${
+                  (store.audioApps || []).length === 0
+                    ? "No running audio apps detected — click Refresh Apps"
+                    : "All detected apps are already listed below"
+                }</option>`
+              : `<option value="">Select a running app to mute…</option>` +
+                availableToPick
+                  .map(
+                    (app) =>
+                      `<option value="${escapeHtml(app.name)}">${escapeHtml(app.name)}${
+                        app.binary ? ` (${escapeHtml(app.binary)})` : ""
+                      }</option>`
+                  )
+                  .join("")
+          }
+        </select>
+        <button id="mute-selected-app-btn" class="btn btn-primary" type="button" ${
+          availableToPick.length === 0 ? "disabled" : ""
+        }>Mute App</button>
+      </div>
+
       <div class="form-row" style="margin-bottom: 12px;">
         <input
           id="audio-app-input"
           class="input"
           type="text"
           style="flex: 1;"
-          placeholder="Pre-add app name to mute (e.g. Discord, Chrome)"
+          placeholder="Or pre-add app name manually (e.g. discord-canary)"
         />
-        <button id="add-audio-app-btn" class="btn btn-secondary" type="button">Add App</button>
+        <button id="add-audio-app-btn" class="btn btn-secondary" type="button">Add</button>
       </div>
 
       ${
@@ -192,7 +234,9 @@ export function renderSettings(root, { rerender, updateTopbar }) {
           ? `<div class="list-item-sub">${
               isWindows
                 ? "No active audio apps detected yet. Play audio in an app (e.g. Discord, Chrome) and click Refresh Apps."
-                : "No active PipeWire streams detected or exclusions configured."
+                : isMac
+                  ? "No apps excluded yet. Pick a running app above or type its name."
+                  : "No active PipeWire streams detected yet. Play audio in an app (e.g. discord-canary) and click Refresh Apps."
             }</div>`
           : `<div class="list">
                ${appRows
@@ -320,6 +364,19 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       showToast(String(err), "error");
       btn.classList.remove("is-spinning");
       btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#mute-selected-app-btn")?.addEventListener("click", async () => {
+    const select = root.querySelector("#audio-app-select");
+    const appName = select?.value?.trim();
+    if (!appName) return;
+    try {
+      store.settings.excludedAudioApps = await api.setAudioAppExcluded(appName, true);
+      showToast(`Excluded "${appName}" from stream audio.`, "success");
+      rerender();
+    } catch (err) {
+      showToast(String(err), "error");
     }
   });
 

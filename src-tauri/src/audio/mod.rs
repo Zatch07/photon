@@ -3,9 +3,15 @@
 //! - **Windows:** Uses native Core Audio (WASAPI `IAudioSessionManager2` + `ISimpleAudioVolume`)
 //!   to list active audio playback apps and mute selected ones during Host sessions (auto-restored
 //!   when the session ends or Photon exits). Zero drivers or Admin privileges required.
-//! - **Linux:** Queries active playback streams via `pw-dump` and isolates excluded apps
-//!   (e.g. Discord) from Sunshine's virtual capture sink (`photon_capture`).
+//! - **Linux (PipeWire / `pipewire-pulse`):** Uses `pactl` sink-input index mapping, creates a
+//!   temporary `photon_capture` null sink + `module-loopback` back to the host's real speakers/headphones
+//!   so the host hears both games and excluded apps (e.g. `discord-canary`) while friends hear
+//!   game audio only with zero voice echo. Unloads everything cleanly on disconnect.
+//! - **macOS:** Lists running `.app` bundles cleanly; native Core Audio Process Tap muting or
+//!   BlackHole 2ch routing can be layered on top once tested on macOS 14.2+.
 
+#[cfg(target_os = "macos")]
+mod macos_audio;
 #[cfg(target_os = "windows")]
 mod windows_audio;
 
@@ -13,6 +19,23 @@ use crate::models::AudioAppStream;
 
 #[cfg(target_os = "linux")]
 pub const PHOTON_VIRTUAL_SINK: &str = "photon_capture";
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+struct LinuxAudioState {
+    default_sink: String,
+    null_sink_module_id: Option<String>,
+    loopback_module_id: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+static LINUX_AUDIO_STATE: std::sync::OnceLock<std::sync::Mutex<Option<LinuxAudioState>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn linux_state() -> &'static std::sync::Mutex<Option<LinuxAudioState>> {
+    LINUX_AUDIO_STATE.get_or_init(|| std::sync::Mutex::new(None))
+}
 
 /// Returns currently running audio playback apps merged with persisted exclusions.
 pub fn list_running_streams(excluded_apps: &[String]) -> Vec<AudioAppStream> {
@@ -23,10 +46,15 @@ pub fn list_running_streams(excluded_apps: &[String]) -> Vec<AudioAppStream> {
 
     #[cfg(target_os = "linux")]
     {
-        list_pipewire_streams(excluded_apps)
+        list_linux_streams(excluded_apps)
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_audio::list_running_apps(excluded_apps)
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = excluded_apps;
         Vec::new()
@@ -47,32 +75,41 @@ pub fn apply_capture_exclusions(excluded_apps: &[String]) -> Option<String> {
         if excluded_apps.is_empty() {
             return None;
         }
-        if let Err(err) = ensure_virtual_sink_linux() {
-            tracing::warn!(%err, "Could not create PipeWire virtual sink for audio exclusion");
-            return None;
+        match setup_linux_stream_isolation(excluded_apps) {
+            Ok(sink) => Some(sink),
+            Err(err) => {
+                tracing::warn!(%err, "Could not set up PipeWire stream-only exclusion");
+                None
+            }
         }
-        if let Err(err) = route_streams_linux(excluded_apps) {
-            tracing::warn!(%err, "Failed to apply PipeWire app audio routing");
-        }
-        Some(PHOTON_VIRTUAL_SINK.to_owned())
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_audio::notify_macos_exclusions(excluded_apps);
+        None
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = excluded_apps;
         None
     }
 }
 
-/// Restores any app audio that Photon muted for the Host session (safe to call anytime).
+/// Restores any app audio that Photon muted/rerouted for the Host session (safe to call anytime).
 pub fn restore_capture_exclusions() {
     #[cfg(target_os = "windows")]
     {
         windows_audio::restore_muted_sessions();
     }
+    #[cfg(target_os = "linux")]
+    {
+        teardown_linux_stream_isolation();
+    }
 }
 
-/// Updates mute state immediately when a user toggles an app mid-session while hosting.
+/// Updates mute/routing state immediately when a user toggles an app mid-session while hosting.
 pub fn sync_app_exclusion_live(app_name: &str, excluded: bool) {
     #[cfg(target_os = "windows")]
     {
@@ -82,7 +119,11 @@ pub fn sync_app_exclusion_live(app_name: &str, excluded: bool) {
             windows_audio::unmute_matching_app(app_name);
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        route_single_app_linux(app_name, excluded);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (app_name, excluded);
     }
@@ -159,13 +200,187 @@ pub fn parse_pw_dump(json_str: &str, excluded_apps: &[String]) -> Vec<AudioAppSt
 
 pub(crate) fn is_excluded(name: &str, binary: Option<&str>, excluded_apps: &[String]) -> bool {
     let name_lower = name.to_lowercase();
+    let name_norm = normalize_app_token(&name_lower);
     let bin_lower = binary.map(str::to_lowercase);
+    let bin_norm = bin_lower.as_deref().map(normalize_app_token);
     excluded_apps.iter().any(|entry| {
         let needle = entry.trim().to_lowercase();
+        let needle_norm = normalize_app_token(&needle);
         !needle.is_empty()
             && (name_lower.contains(&needle)
-                || bin_lower.as_deref().is_some_and(|b| b.contains(&needle)))
+                || (!needle_norm.is_empty() && name_norm.contains(&needle_norm))
+                || bin_lower.as_deref().is_some_and(|b| b.contains(&needle))
+                || (!needle_norm.is_empty()
+                    && bin_norm.as_deref().is_some_and(|b| b.contains(&needle_norm))))
     })
+}
+
+fn normalize_app_token(raw: &str) -> String {
+    raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
+/// Parses `pactl list sink-inputs` output into `AudioAppStream` records whose `id`
+/// matches the exact index expected by `pactl move-sink-input`.
+pub fn parse_pactl_sink_inputs(text: &str, excluded_apps: &[String]) -> Vec<AudioAppStream> {
+    let mut streams = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+
+    let mut cur_id: Option<String> = None;
+    let mut cur_app_name: Option<String> = None;
+    let mut cur_binary: Option<String> = None;
+    let mut cur_node_name: Option<String> = None;
+    let mut cur_media_name: Option<String> = None;
+
+    let flush = |id: &mut Option<String>,
+                 app_name: &mut Option<String>,
+                 binary: &mut Option<String>,
+                 node_name: &mut Option<String>,
+                 media_name: &mut Option<String>,
+                 streams: &mut Vec<AudioAppStream>,
+                 seen_ids: &mut std::collections::HashSet<String>| {
+        let Some(sink_input_id) = id.take() else {
+            return;
+        };
+        let app_n = app_name.take();
+        let bin = binary.take();
+        let node_n = node_name.take();
+        let media_n = media_name.take();
+
+        // Skip Photon's own loopback stream so we never route photon_capture back into itself.
+        let is_photon_loopback = media_n
+            .as_deref()
+            .is_some_and(|m| m.to_lowercase().contains("photon_capture"))
+            || node_n
+                .as_deref()
+                .is_some_and(|n| n.to_lowercase().contains("photon_capture"))
+            || app_n
+                .as_deref()
+                .is_some_and(|n| n.to_lowercase().contains("loopback") && n.to_lowercase().contains("photon"));
+        if is_photon_loopback {
+            return;
+        }
+
+        let name = app_n
+            .or_else(|| {
+                bin.as_deref()
+                    .and_then(|b| b.rsplit('/').next())
+                    .map(str::to_owned)
+            })
+            .or(node_n)
+            .or(media_n)
+            .unwrap_or_else(|| format!("Stream #{sink_input_id}"))
+            .trim()
+            .to_owned();
+
+        if name.is_empty() || !seen_ids.insert(sink_input_id.clone()) {
+            return;
+        }
+
+        let binary_short = bin
+            .as_deref()
+            .and_then(|b| b.rsplit('/').next())
+            .map(str::to_owned);
+        // Match against full binary path too so names like `/usr/lib/discord-canary/DiscordCanary` hit.
+        let excluded = is_excluded(&name, bin.as_deref(), excluded_apps);
+        streams.push(AudioAppStream {
+            id: sink_input_id,
+            name,
+            binary: binary_short,
+            excluded,
+        });
+    };
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("Sink Input #") {
+            flush(
+                &mut cur_id,
+                &mut cur_app_name,
+                &mut cur_binary,
+                &mut cur_node_name,
+                &mut cur_media_name,
+                &mut streams,
+                &mut seen_ids,
+            );
+            cur_id = Some(rest.trim().to_owned());
+            continue;
+        }
+        if cur_id.is_none() {
+            continue;
+        }
+        if let Some(val) = extract_pactl_prop(line, "application.name") {
+            cur_app_name = Some(val);
+        } else if let Some(val) = extract_pactl_prop(line, "application.process.binary") {
+            cur_binary = Some(val);
+        } else if let Some(val) = extract_pactl_prop(line, "node.name") {
+            cur_node_name = Some(val);
+        } else if let Some(val) = extract_pactl_prop(line, "media.name") {
+            cur_media_name = Some(val);
+        }
+    }
+
+    flush(
+        &mut cur_id,
+        &mut cur_app_name,
+        &mut cur_binary,
+        &mut cur_node_name,
+        &mut cur_media_name,
+        &mut streams,
+        &mut seen_ids,
+    );
+
+    streams.sort_by_key(|a| a.name.to_lowercase());
+    streams
+}
+
+fn extract_pactl_prop(line: &str, key: &str) -> Option<String> {
+    let rest = line.strip_prefix(key)?.trim_start();
+    let val = rest.strip_prefix('=')?.trim();
+    let unquoted = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(val);
+    let cleaned = unquoted.trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.to_owned())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn list_linux_streams(excluded_apps: &[String]) -> Vec<AudioAppStream> {
+    if let Ok(out) = std::process::Command::new("pactl")
+        .args(["list", "sink-inputs"])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let parsed = parse_pactl_sink_inputs(&text, excluded_apps);
+            // Deduplicate by app name for the UI selector while keeping the first sink-input ID.
+            let mut seen_names = std::collections::HashSet::new();
+            let mut deduped = Vec::new();
+            for s in parsed {
+                if seen_names.insert(s.name.to_lowercase()) {
+                    deduped.push(s);
+                }
+            }
+            return deduped;
+        }
+    }
+    list_pipewire_streams(excluded_apps)
+}
+
+#[cfg(target_os = "linux")]
+fn list_pactl_inputs_raw(excluded_apps: &[String]) -> Result<Vec<AudioAppStream>, String> {
+    let out = std::process::Command::new("pactl")
+        .args(["list", "sink-inputs"])
+        .output()
+        .map_err(|e| format!("pactl failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("pactl list sink-inputs exited {:?}", out.status.code()));
+    }
+    Ok(parse_pactl_sink_inputs(
+        &String::from_utf8_lossy(&out.stdout),
+        excluded_apps,
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -186,34 +401,7 @@ fn list_pipewire_streams(excluded_apps: &[String]) -> Vec<AudioAppStream> {
 }
 
 #[cfg(target_os = "linux")]
-fn ensure_virtual_sink_linux() -> Result<(), String> {
-    let list = std::process::Command::new("pactl")
-        .args(["list", "sinks", "short"])
-        .output()
-        .map_err(|e| format!("pactl failed: {e}"))?;
-    let sinks_text = String::from_utf8_lossy(&list.stdout);
-    if sinks_text.contains(PHOTON_VIRTUAL_SINK) {
-        return Ok(());
-    }
-
-    let status = std::process::Command::new("pactl")
-        .args([
-            "load-module",
-            "module-null-sink",
-            &format!("sink_name={PHOTON_VIRTUAL_SINK}"),
-            "sink_properties=device.description=Photon_Game_Audio",
-        ])
-        .status()
-        .map_err(|e| format!("Failed to create null sink: {e}"))?;
-
-    if !status.success() {
-        return Err("pactl load-module module-null-sink returned non-zero".into());
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn route_streams_linux(excluded_apps: &[String]) -> Result<(), String> {
+fn setup_linux_stream_isolation(excluded_apps: &[String]) -> Result<String, String> {
     let default_sink_out = std::process::Command::new("pactl")
         .args(["get-default-sink"])
         .output()
@@ -221,21 +409,169 @@ fn route_streams_linux(excluded_apps: &[String]) -> Result<(), String> {
     let default_sink = String::from_utf8_lossy(&default_sink_out.stdout)
         .trim()
         .to_owned();
+    if default_sink.is_empty() || default_sink == PHOTON_VIRTUAL_SINK {
+        return Err("No physical default audio sink available for loopback".into());
+    }
 
-    let streams = list_pipewire_streams(excluded_apps);
-    for stream in streams {
-        let target_sink = if stream.excluded {
-            if default_sink.is_empty() || default_sink == PHOTON_VIRTUAL_SINK {
-                continue;
-            }
+    let null_mod = load_pactl_module(&[
+        "module-null-sink",
+        &format!("sink_name={PHOTON_VIRTUAL_SINK}"),
+        "sink_properties=device.description=Photon_Game_Audio",
+    ])?;
+
+    // Loop photon_capture.monitor -> real headphones/speakers so the Host still hears games.
+    let loopback_mod = load_pactl_module(&[
+        "module-loopback",
+        &format!("source={PHOTON_VIRTUAL_SINK}.monitor"),
+        &format!("sink={default_sink}"),
+        "latency_msec=20",
+        "source_dont_move=true",
+        "sink_dont_move=true",
+    ])?;
+
+    if let Ok(mut guard) = linux_state().lock() {
+        *guard = Some(LinuxAudioState {
+            default_sink: default_sink.clone(),
+            null_sink_module_id: null_mod,
+            loopback_module_id: loopback_mod,
+        });
+    }
+
+    // Move non-excluded apps (games) to photon_capture; keep excluded apps (e.g. discord-canary)
+    // on the physical default sink so friends never hear themselves twice.
+    let inputs = list_pactl_inputs_raw(excluded_apps)?;
+    for input in inputs {
+        let target = if input.excluded {
             default_sink.as_str()
         } else {
             PHOTON_VIRTUAL_SINK
         };
-
         let _ = std::process::Command::new("pactl")
-            .args(["move-sink-input", &stream.id, target_sink])
+            .args(["move-sink-input", &input.id, target])
             .status();
     }
-    Ok(())
+
+    tracing::info!(
+        virtual_sink = PHOTON_VIRTUAL_SINK,
+        real_sink = %default_sink,
+        excluded = ?excluded_apps,
+        "PipeWire stream-only audio exclusion active"
+    );
+    Ok(PHOTON_VIRTUAL_SINK.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn route_single_app_linux(app_name: &str, excluded: bool) {
+    let default_sink = match linux_state().lock().ok().and_then(|g| g.as_ref().map(|s| s.default_sink.clone())) {
+        Some(s) if !s.is_empty() => s,
+        _ => return,
+    };
+    let needle = [app_name.to_owned()];
+    let Ok(inputs) = list_pactl_inputs_raw(&needle) else {
+        return;
+    };
+    let target = if excluded {
+        default_sink.as_str()
+    } else {
+        PHOTON_VIRTUAL_SINK
+    };
+    for input in inputs {
+        if input.excluded {
+            let _ = std::process::Command::new("pactl")
+                .args(["move-sink-input", &input.id, target])
+                .status();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn teardown_linux_stream_isolation() {
+    let state = match linux_state().lock() {
+        Ok(mut g) => g.take(),
+        Err(_) => None,
+    };
+    let Some(st) = state else {
+        return;
+    };
+
+    if !st.default_sink.is_empty() {
+        if let Ok(inputs) = list_pactl_inputs_raw(&[]) {
+            for input in inputs {
+                let _ = std::process::Command::new("pactl")
+                    .args(["move-sink-input", &input.id, &st.default_sink])
+                    .status();
+            }
+        }
+    }
+
+    if let Some(id) = st.loopback_module_id {
+        let _ = std::process::Command::new("pactl")
+            .args(["unload-module", &id])
+            .status();
+    }
+    if let Some(id) = st.null_sink_module_id {
+        let _ = std::process::Command::new("pactl")
+            .args(["unload-module", &id])
+            .status();
+    }
+    tracing::info!("Restored Linux PipeWire audio graph and unloaded photon_capture");
+}
+
+#[cfg(target_os = "linux")]
+fn load_pactl_module(args: &[&str]) -> Result<Option<String>, String> {
+    let out = std::process::Command::new("pactl")
+        .arg("load-module")
+        .args(args)
+        .output()
+        .map_err(|e| format!("pactl load-module failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "pactl load-module {:?} failed: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if id.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pactl_sink_inputs_and_skips_loopback() {
+        let sample = r#"
+Sink Input #42
+	Driver: PipeWire
+	Properties:
+		media.name = "Playback"
+		application.name = "Discord Canary"
+		application.process.binary = "/usr/lib/discord-canary/DiscordCanary"
+
+Sink Input #57
+	Driver: PipeWire
+	Properties:
+		media.name = "Loopback of photon_capture.monitor"
+		node.name = "loopback-123-photon_capture"
+
+Sink Input #88
+	Driver: PipeWire
+	Properties:
+		application.name = "Hollow Knight"
+		application.process.binary = "/home/user/.local/share/Steam/steamapps/common/Hollow Knight/hollow_knight.x86_64"
+"#;
+        let parsed = parse_pactl_sink_inputs(sample, &["discord-canary".to_owned()]);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "42");
+        assert_eq!(parsed[0].name, "Discord Canary");
+        assert!(parsed[0].excluded);
+        assert_eq!(parsed[1].id, "88");
+        assert_eq!(parsed[1].name, "Hollow Knight");
+        assert!(!parsed[1].excluded);
+    }
 }
