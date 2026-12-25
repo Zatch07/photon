@@ -153,6 +153,7 @@ fn check_vigembus_windows() -> bool {
     let paths = [
         r"C:\Windows\System32\drivers\ViGEmBus.sys",
         r"C:\Program Files\Nefarius Software Solutions\ViGEmBus",
+        r"C:\Program Files\Nefarius Software Solutions\ViGEm Bus Driver",
     ];
     if paths.iter().any(|p| Path::new(p).exists()) {
         return true;
@@ -335,7 +336,7 @@ fn build_install_command(
                 cmds.push("winget install -e --id MoonlightGameStreamingProject.Moonlight --accept-source-agreements --accept-package-agreements");
             }
             if need_gamepad {
-                cmds.push("winget install -e --id Nefarius.ViGEmBus --accept-source-agreements --accept-package-agreements");
+                cmds.push("winget install -e --id ViGEm.ViGEmBus --accept-source-agreements --accept-package-agreements");
             }
             cmds.join("; ")
         }

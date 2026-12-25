@@ -24,6 +24,8 @@
     StrCpy $NeedGamepad "0"
   IfFileExists "$PROGRAMFILES64\Nefarius Software Solutions\ViGEmBus\*.*" 0 +2
     StrCpy $NeedGamepad "0"
+  IfFileExists "$PROGRAMFILES64\Nefarius Software Solutions\ViGEm Bus Driver\*.*" 0 +2
+    StrCpy $NeedGamepad "0"
 
   StrCmp "$NeedSunshine$NeedMoonlight$NeedGamepad" "000" photon_deps_done
 
@@ -38,7 +40,7 @@
     ExecWait 'powershell -NoProfile -Command "winget install -e --id MoonlightGameStreamingProject.Moonlight --accept-source-agreements --accept-package-agreements"'
 
   StrCmp $NeedGamepad "1" 0 +2
-    ExecWait 'powershell -NoProfile -Command "winget install -e --id Nefarius.ViGEmBus --accept-source-agreements --accept-package-agreements"'
+    ExecWait 'powershell -NoProfile -Command "winget install -e --id ViGEm.ViGEmBus --accept-source-agreements --accept-package-agreements"'
 
   photon_deps_done:
 !macroend
