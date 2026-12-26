@@ -13,8 +13,18 @@ export function openSetupModal(initialStatus, onUpdated) {
 
   const render = (status) => {
     const needGamepad = Boolean(status.gamepadSupported) && !status.gamepadInstalled;
+    const isLinux =
+      status.platformId && status.platformId !== "windows" && status.platformId !== "macos";
+    const isNativeLinuxSunshine =
+      isLinux &&
+      Boolean(status.sunshineInstalled) &&
+      !(status.sunshinePath || "").startsWith("flatpak:");
+    const isVmGpu = (status.recommendedLinuxCaptureReason || "").includes("VM virtual GPU");
+    const showKmsRow = isNativeLinuxSunshine && !isVmGpu;
+    const needLinuxKms = showKmsRow && !status.sunshineKmsReady;
     const missingAny =
       !status.sunshineInstalled || !status.moonlightInstalled || needGamepad;
+    const needsAction = missingAny || needLinuxKms;
 
     backdrop.innerHTML = `
       <div class="modal-card" style="max-width: 500px;">
@@ -22,7 +32,13 @@ export function openSetupModal(initialStatus, onUpdated) {
           <div class="modal-shield">${DOWNLOAD_ICON}</div>
           <div>
             <h2 id="session-modal-title" class="page-title" style="font-size: 17px;">
-              ${missingAny ? "Install Streaming Engines & Gamepad Support" : "All Engines & Controllers Ready"}
+              ${
+                missingAny
+                  ? "Install Streaming Engines & Gamepad Support"
+                  : needLinuxKms
+                    ? "Grant KMS Capture Permission"
+                    : "All Engines & Controllers Ready"
+              }
             </h2>
             <p class="page-subtitle">
               Detected platform: <span class="mono">${escapeHtml(status.platformLabel)}</span>
@@ -66,6 +82,24 @@ export function openSetupModal(initialStatus, onUpdated) {
               }
             </span>
           </div>
+
+          ${
+            showKmsRow
+              ? `<div class="list-item">
+                   <div class="list-item-info">
+                     <span class="list-item-title">KMS Screen Capture (cap_sys_admin)</span>
+                     <span class="list-item-sub">${
+                       status.sunshineKmsReady
+                         ? "Direct GPU capture enabled (smooth Hyprland / Wayland hosting)."
+                         : "Needed so Hyprland/Wayland hosts don't freeze on a still image."
+                     }</span>
+                   </div>
+                   <span class="badge ${status.sunshineKmsReady ? "badge-online" : ""}">
+                     ${status.sunshineKmsReady ? "Ready" : "Setup Needed"}
+                   </span>
+                 </div>`
+              : ""
+          }
         </div>
 
         ${
@@ -76,15 +110,27 @@ export function openSetupModal(initialStatus, onUpdated) {
                    ${escapeHtml(status.installCommand)}
                  </div>
                </div>`
-            : ""
+            : needLinuxKms
+              ? `<div>
+                   <div class="id-caption" style="margin-bottom: 5px;">Runs in Your Terminal</div>
+                   <div class="list-item mono selectable" style="font-size: 11px; word-break: break-all;">
+                     sudo setcap cap_sys_admin+p "$(readlink -f "$(command -v sunshine)")"
+                   </div>
+                 </div>`
+              : ""
         }
 
         <div class="modal-actions" style="justify-content: space-between; width: 100%;">
           <button id="setup-recheck-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
           <div style="display: flex; gap: 8px;">
             <button id="setup-close-btn" class="btn btn-secondary btn-sm" type="button">
-              ${missingAny ? "Later" : "Done"}
+              ${needsAction ? "Later" : "Done"}
             </button>
+            ${
+              needLinuxKms && !missingAny
+                ? `<button id="setup-kms-btn" class="btn btn-primary btn-sm" type="button">Grant in Terminal</button>`
+                : ""
+            }
             ${
               missingAny && status.autoInstallSupported
                 ? `<button id="setup-install-btn" class="btn btn-primary btn-sm" type="button">Install Now</button>`
@@ -109,15 +155,48 @@ export function openSetupModal(initialStatus, onUpdated) {
         const refreshed = await api.getDependencyStatus();
         onUpdated?.(refreshed);
         render(refreshed);
+        const rIsLinux =
+          refreshed.platformId &&
+          refreshed.platformId !== "windows" &&
+          refreshed.platformId !== "macos";
+        const rVm = (refreshed.recommendedLinuxCaptureReason || "").includes("VM virtual GPU");
+        const rNeedKms =
+          rIsLinux &&
+          refreshed.sunshineInstalled &&
+          !(refreshed.sunshinePath || "").startsWith("flatpak:") &&
+          !rVm &&
+          !refreshed.sunshineKmsReady;
         if (
           refreshed.sunshineInstalled &&
           refreshed.moonlightInstalled &&
-          (!refreshed.gamepadSupported || refreshed.gamepadInstalled)
+          (!refreshed.gamepadSupported || refreshed.gamepadInstalled) &&
+          !rNeedKms
         ) {
-          showToast("Sunshine, Moonlight, and gamepad support are ready!", "success");
+          showToast("Sunshine, Moonlight, gamepad, and KMS capture are ready!", "success");
         }
       } catch (err) {
         showToast(String(err), "error");
+      }
+    });
+
+    backdrop.querySelector("#setup-kms-btn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Opening…";
+      try {
+        const refreshed = await api.grantSunshineKms();
+        onUpdated?.(refreshed);
+        if (refreshed.sunshineKmsReady) {
+          render(refreshed);
+          showToast("KMS capture permission is already enabled!", "success");
+        } else {
+          showToast("Terminal opened. Enter your sudo password, then click Re-check.", "success");
+        }
+      } catch (err) {
+        showToast(String(err), "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Grant in Terminal";
       }
     });
 

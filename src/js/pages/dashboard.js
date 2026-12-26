@@ -233,6 +233,32 @@ export function renderDashboard(root, { navigate, rerender }) {
       `
       : "";
 
+  const dep = store.depStatus;
+  const isLinuxDep =
+    dep?.platformId && dep.platformId !== "windows" && dep.platformId !== "macos";
+  const isNativeLinuxSunshine =
+    isLinuxDep &&
+    Boolean(dep?.sunshineInstalled) &&
+    !(dep?.sunshinePath || "").startsWith("flatpak:");
+  const isVmGpu = (dep?.recommendedLinuxCaptureReason || "").includes("VM virtual GPU");
+  const kmsBanner =
+    isHost && !session && isNativeLinuxSunshine && !isVmGpu && !dep?.sunshineKmsReady
+      ? `
+        <section class="card conflict-banner" role="alert">
+          <div class="conflict-banner-body">
+            <div class="conflict-banner-title">KMS Capture Permission Needed for Smooth Hosting</div>
+            <p class="conflict-banner-desc">
+              Without <code>cap_sys_admin</code> on Sunshine, Hyprland/Wayland can freeze on a still image after 2 seconds.
+            </p>
+          </div>
+          <div class="conflict-banner-actions" style="display: flex; gap: 8px;">
+            <button id="dash-kms-recheck-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
+            <button id="dash-grant-kms-btn" class="btn btn-primary btn-sm" type="button">Grant in Terminal</button>
+          </div>
+        </section>
+      `
+      : "";
+
   const anyLiveTunnel = sessions.some((s) => s.tunnelActive);
   const activeSessionBanner = hasAnySession
     ? `
@@ -482,6 +508,7 @@ export function renderDashboard(root, { navigate, rerender }) {
 
     ${quickQualityCard}
     ${conflictBanner}
+    ${kmsBanner}
     ${inputCheckMarkup({ mode: store.mode, session, sessions, maxHostSessions })}
     ${activeSessionBanner}
     ${friendsMarkup}
@@ -702,6 +729,45 @@ export function renderDashboard(root, { navigate, rerender }) {
 
   root.querySelector("#empty-copy-btn")?.addEventListener("click", () => {
     copyFriendCode();
+  });
+
+  root.querySelector("#dash-grant-kms-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Opening…";
+    try {
+      const status = await api.grantSunshineKms();
+      store.depStatus = status;
+      if (status.sunshineKmsReady) {
+        showToast("KMS capture permission is already enabled!", "success");
+        rerender();
+      } else {
+        showToast("Terminal opened. Enter your sudo password, then click Re-check.", "success");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Grant in Terminal";
+    }
+  });
+
+  root.querySelector("#dash-kms-recheck-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const status = await api.getDependencyStatus();
+      store.depStatus = status;
+      if (status.sunshineKmsReady) {
+        showToast("KMS capture permission verified! Ready for smooth hosting.", "success");
+      } else {
+        showToast("CAP_SYS_ADMIN not detected yet. Finish the terminal prompt and try again.");
+      }
+      rerender();
+    } catch (err) {
+      showToast(String(err), "error");
+      btn.disabled = false;
+    }
   });
 
   root.querySelector("#stop-conflict-btn")?.addEventListener("click", async (e) => {

@@ -340,14 +340,34 @@ async function bootstrap() {
   updateBadges();
   renderCurrentPage(true);
 
-  // Prompt user to install missing Sunshine/Moonlight (or Windows ViGEmBus) once on startup.
+  // Prompt user to install missing Sunshine/Moonlight, Windows ViGEmBus, or Linux KMS permission on startup.
   try {
     const depStatus = await api.getDependencyStatus();
     store.depStatus = depStatus;
     const isWindows = /Win/i.test(navigator.platform || navigator.userAgent || "");
     const needWinGamepad = isWindows && depStatus.gamepadSupported && !depStatus.gamepadInstalled;
-    if (!depStatus.sunshineInstalled || !depStatus.moonlightInstalled || needWinGamepad) {
-      openSetupModal(depStatus);
+    const isLinux =
+      depStatus.platformId &&
+      depStatus.platformId !== "windows" &&
+      depStatus.platformId !== "macos";
+    const isNativeLinuxSunshine =
+      isLinux &&
+      Boolean(depStatus.sunshineInstalled) &&
+      !(depStatus.sunshinePath || "").startsWith("flatpak:");
+    const isVmGpu = (depStatus.recommendedLinuxCaptureReason || "").includes("VM virtual GPU");
+    const needLinuxKms = isNativeLinuxSunshine && !isVmGpu && !depStatus.sunshineKmsReady;
+    if (
+      !depStatus.sunshineInstalled ||
+      !depStatus.moonlightInstalled ||
+      needWinGamepad ||
+      needLinuxKms
+    ) {
+      openSetupModal(depStatus, (updated) => {
+        store.depStatus = updated;
+        if (store.route === "dashboard" || store.route === "settings") {
+          renderCurrentPage(false);
+        }
+      });
     }
   } catch {
     // Non-fatal; user can still check from Settings.

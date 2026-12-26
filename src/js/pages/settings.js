@@ -440,7 +440,11 @@ export function renderSettings(root, { rerender, updateTopbar }) {
   root.querySelector("#check-engines-btn")?.addEventListener("click", async () => {
     try {
       const status = await api.getDependencyStatus();
-      openSetupModal(status);
+      store.depStatus = status;
+      openSetupModal(status, (updated) => {
+        store.depStatus = updated;
+        rerender();
+      });
     } catch (err) {
       showToast(String(err), "error");
     }
@@ -451,8 +455,10 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     btn.disabled = true;
     try {
       const status = await api.grantSunshineKms();
+      store.depStatus = status;
       if (status.sunshineKmsReady) {
         showToast("KMS capture permission (CAP_SYS_ADMIN) is already enabled!", "success");
+        rerender();
       } else {
         showToast("Opened terminal to grant KMS permission. Enter your sudo password, then host again.", "success");
       }

@@ -632,8 +632,11 @@ fn spawn_linux_terminal(shell_cmd: &str) -> bool {
         ("konsole", &["-e", "sh", "-c"]),
         ("kitty", &["sh", "-c"]),
         ("alacritty", &["-e", "sh", "-c"]),
+        ("ghostty", &["-e", "sh", "-c"]),
+        ("wezterm", &["start", "--", "sh", "-c"]),
         ("gnome-terminal", &["--", "sh", "-c"]),
         ("xfce4-terminal", &["-e"]),
+        ("cosmic-term", &["-e", "sh", "-c"]),
         ("foot", &["sh", "-c"]),
         ("xterm", &["-e", "sh", "-c"]),
     ];

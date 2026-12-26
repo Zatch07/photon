@@ -106,7 +106,9 @@ pub fn render_sunshine_config(
     }
 
     if let Some(sink) = virtual_sink.filter(|s| !s.trim().is_empty()) {
-        lines.push(format!("virtual_sink = {}", sink.trim()));
+        // On Linux, Sunshine ignores `virtual_sink` (Windows-only) and reads `audio_sink`.
+        let key = audio_sink_config_key(cfg!(target_os = "linux"));
+        lines.push(format!("{key} = {}", sink.trim()));
     }
 
     lines.join("\n")
@@ -495,6 +497,14 @@ fn restrict_creds_permissions(path: &Path) {
 #[cfg(not(unix))]
 fn restrict_creds_permissions(_path: &Path) {}
 
+fn audio_sink_config_key(is_linux: bool) -> &'static str {
+    if is_linux {
+        "audio_sink"
+    } else {
+        "virtual_sink"
+    }
+}
+
 fn bool_flag(enabled: bool) -> &'static str {
     if enabled {
         "enabled"
@@ -567,5 +577,11 @@ mod tests {
         assert!(!auto.contains("capture ="));
         assert!(!auto.contains("encoder ="));
         assert!(auto.contains("gamepad = ds4"));
+    }
+
+    #[test]
+    fn uses_audio_sink_on_linux_and_virtual_sink_elsewhere() {
+        assert_eq!(super::audio_sink_config_key(true), "audio_sink");
+        assert_eq!(super::audio_sink_config_key(false), "virtual_sink");
     }
 }

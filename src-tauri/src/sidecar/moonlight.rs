@@ -18,7 +18,7 @@ pub fn pair_args(pin: &str) -> Vec<String> {
     ]
 }
 
-/// Builds arguments for `moonlight stream 127.0.0.1 "<app>" --resolution WxH --fps F --bitrate K --packet-size 1024 --multi-controller <--absolute-mouse|--no-absolute-mouse>`.
+/// Builds arguments for `moonlight stream 127.0.0.1 "<app>" --resolution WxH --fps F --bitrate K --packet-size 1024 --audio-on-host --multi-controller <--absolute-mouse|--no-absolute-mouse>`.
 pub fn stream_args(
     app_name: &str,
     streaming: &StreamingSettings,
@@ -44,6 +44,7 @@ pub fn stream_args(
         streaming.bitrate_kbps.to_string(),
         "--packet-size".to_owned(),
         QUIC_SAFE_PACKET_SIZE.to_string(),
+        "--audio-on-host".to_owned(),
         "--multi-controller".to_owned(),
         mouse_flag.to_owned(),
     ]

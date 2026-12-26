@@ -790,13 +790,16 @@ pub fn grant_sunshine_kms() -> AppResult<DependencyStatus> {
                 "Sunshine is not installed yet. Install Sunshine first.".into(),
             ));
         };
+        if deps::check_sunshine_kms_cap(Some(&bin)) {
+            return Ok(deps::check_dependencies());
+        }
         let Some(cmd) = deps::grant_sunshine_kms_command(&bin) else {
             return Err(AppError::InvalidInput(
                 "Flatpak Sunshine does not support host setcap. Use the native pacman/paru Sunshine package for KMS capture.".into(),
             ));
         };
         let shell_cmd = format!(
-            "echo 'Granting CAP_SYS_ADMIN for Sunshine KMS capture (Hyprland/KDE/GNOME/X11)...'; {cmd}; echo ''; echo 'Done! Return to Photon. Press Enter to close.'; read -r _"
+            "echo 'Granting CAP_SYS_ADMIN for Sunshine KMS capture (Hyprland/KDE/GNOME/X11)...'; {cmd} && (if command -v getcap >/dev/null 2>&1; then getcap \"$(readlink -f \"$(command -v sunshine)\")\"; fi); echo ''; echo 'Done! Return to Photon and click Re-check. Press Enter to close.'; read -r _"
         );
         if !deps::launch_shell_in_terminal(&shell_cmd) {
             return Err(AppError::Internal(format!(
