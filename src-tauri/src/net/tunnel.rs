@@ -184,19 +184,26 @@ fn spawn_telemetry_reporter(
     tokio::spawn(async move {
         let mut prev_tx = connection.stats().udp_tx.bytes;
         let mut prev_rx = connection.stats().udp_rx.bytes;
+        let mut prev_lost = connection.stats().lost_packets;
         let mut prev_at = Instant::now();
+        let mut last_path: Option<(String, Option<String>)> = None;
+        let mut tick: u64 = 0;
 
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
+            tick = tick.wrapping_add(1);
             let now = Instant::now();
             let elapsed = now.duration_since(prev_at).as_secs_f32().max(0.1);
             let stats = connection.stats();
             let tx_bytes = stats.udp_tx.bytes;
             let rx_bytes = stats.udp_rx.bytes;
+            let lost_packets = stats.lost_packets;
+            let lost_delta = lost_packets.saturating_sub(prev_lost);
             let tx_mbps = ((tx_bytes.saturating_sub(prev_tx)) as f32 * 8.0) / elapsed / 1_000_000.0;
             let rx_mbps = ((rx_bytes.saturating_sub(prev_rx)) as f32 * 8.0) / elapsed / 1_000_000.0;
             prev_tx = tx_bytes;
             prev_rx = rx_bytes;
+            prev_lost = lost_packets;
             prev_at = now;
 
             let paths = connection.paths();
@@ -223,6 +230,31 @@ fn spawn_telemetry_reporter(
                 }
                 None => ("unknown".to_owned(), None, None),
             };
+
+            let max_dgram = connection.max_datagram_size();
+            let path_key = (path_kind.clone(), relay_url.clone());
+            if last_path.as_ref() != Some(&path_key) {
+                tracing::info!(
+                    peer = %peer_endpoint_id,
+                    path = %path_kind,
+                    rtt_ms = ?rtt_ms,
+                    relay = ?relay_url,
+                    max_datagram_size = ?max_dgram,
+                    "Tunnel path selected"
+                );
+                last_path = Some(path_key);
+            } else if tick % 5 == 0 || lost_delta > 25 {
+                tracing::info!(
+                    peer = %peer_endpoint_id,
+                    path = %path_kind,
+                    rtt_ms = ?rtt_ms,
+                    tx_mbps = ((tx_mbps * 10.0).round() / 10.0),
+                    rx_mbps = ((rx_mbps * 10.0).round() / 10.0),
+                    lost_packets_delta = lost_delta,
+                    max_datagram_size = ?max_dgram,
+                    "Tunnel stats"
+                );
+            }
 
             let _ = app.emit(
                 EVENT_TELEMETRY,
@@ -391,13 +423,26 @@ impl ProtocolHandler for TunnelHandler {
             let conn_clone = connection.clone();
             let join = tokio::spawn(async move {
                 let mut buf = vec![0u8; MAX_UDP_PACKET_BYTES];
+                let mut oversized_drops: u64 = 0;
+                let mut last_drop_log = Instant::now();
                 loop {
                     match sock.recv_from(&mut buf).await {
                         Ok((len, _src)) => {
                             let frame = encode_udp_datagram(port, &buf[..len]);
                             if let Some(max_sz) = conn_clone.max_datagram_size() {
                                 if frame.len() > max_sz {
-                                    tracing::debug!(port, len = frame.len(), max_sz, "Dropping oversized UDP datagram");
+                                    oversized_drops += 1;
+                                    if last_drop_log.elapsed() >= Duration::from_secs(2) {
+                                        tracing::warn!(
+                                            port,
+                                            len = frame.len(),
+                                            max_sz,
+                                            dropped = oversized_drops,
+                                            "Host dropped oversized UDP datagrams (exceeds QUIC max_datagram_size)"
+                                        );
+                                        oversized_drops = 0;
+                                        last_drop_log = Instant::now();
+                                    }
                                     continue;
                                 }
                             }
@@ -760,6 +805,8 @@ pub async fn start_client_tunnel(
         let conn_clone = connection.clone();
         let join = tokio::spawn(async move {
             let mut buf = vec![0u8; MAX_UDP_PACKET_BYTES];
+            let mut oversized_drops: u64 = 0;
+            let mut last_drop_log = Instant::now();
             loop {
                 match sock.recv_from(&mut buf).await {
                     Ok((len, src)) => {
@@ -767,7 +814,18 @@ pub async fn start_client_tunnel(
                         let frame = encode_udp_datagram(port, &buf[..len]);
                         if let Some(max_sz) = conn_clone.max_datagram_size() {
                             if frame.len() > max_sz {
-                                tracing::debug!(port, len = frame.len(), max_sz, "Dropping oversized client UDP datagram");
+                                oversized_drops += 1;
+                                if last_drop_log.elapsed() >= Duration::from_secs(2) {
+                                    tracing::warn!(
+                                        port,
+                                        len = frame.len(),
+                                        max_sz,
+                                        dropped = oversized_drops,
+                                        "Client dropped oversized UDP datagrams (exceeds QUIC max_datagram_size)"
+                                    );
+                                    oversized_drops = 0;
+                                    last_drop_log = Instant::now();
+                                }
                                 continue;
                             }
                         }

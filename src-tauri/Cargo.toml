@@ -1,6 +1,6 @@
 [package]
 name = "photon"
-version = "0.4.10"
+version = "0.4.11"
 description = "Lightweight P2P game streaming desktop app combining iroh, Sunshine, and Moonlight"
 authors = ["Photon Contributors"]
 license = "MIT"
@@ -20,6 +20,7 @@ tauri-plugin-notification = "2"
 
 # P2P QUIC networking (verified against ../iroh v1.7.0)
 iroh = "1.7.0"
+noq-proto = { version = "1.7.0", default-features = false }
 bytes = "1"
 tokio = { version = "1", features = ["full"] }
 

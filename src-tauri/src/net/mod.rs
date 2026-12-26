@@ -73,7 +73,13 @@ pub async fn start_network(
     let secret_key = storage.load_secret_key()?;
     let endpoint_id = secret_key.public().to_string();
 
-    let mut builder = Endpoint::builder(presets::N0).secret_key(secret_key);
+    let transport = iroh::endpoint::QuicTransportConfig::builder()
+        .congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()))
+        .build();
+    let mut builder = Endpoint::builder(presets::N0)
+        .secret_key(secret_key)
+        .transport_config(transport);
+    tracing::info!("Configured iroh QUIC transport with BBR3 congestion control");
 
     let normalized_relay = custom_relay_url
         .as_deref()
