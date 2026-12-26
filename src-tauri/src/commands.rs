@@ -579,6 +579,7 @@ pub async fn respond_session_request(
                 &settings.streaming,
                 &settings.excluded_audio_apps,
                 &settings.gamepad_mode,
+                &settings.linux_capture,
                 peer_name,
                 already_hosting,
             )
@@ -774,6 +775,38 @@ pub fn install_dependencies() -> AppResult<DependencyStatus> {
     let status = deps::check_dependencies();
     deps::launch_installer(&status)?;
     Ok(status)
+}
+
+/// On Linux, opens a terminal to grant `cap_sys_admin+p` on the installed `sunshine` binary
+/// so `capture = kms` works across Hyprland, KDE, GNOME, Sway, and X11.
+#[tauri::command]
+pub fn grant_sunshine_kms() -> AppResult<DependencyStatus> {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(bin) = deps::find_sunshine() else {
+            return Err(AppError::NotFound(
+                "Sunshine is not installed yet. Install Sunshine first.".into(),
+            ));
+        };
+        let Some(cmd) = deps::grant_sunshine_kms_command(&bin) else {
+            return Err(AppError::InvalidInput(
+                "Flatpak Sunshine does not support host setcap. Use the native pacman/paru Sunshine package for KMS capture.".into(),
+            ));
+        };
+        let shell_cmd = format!(
+            "echo 'Granting CAP_SYS_ADMIN for Sunshine KMS capture (Hyprland/KDE/GNOME/X11)...'; {cmd}; echo ''; echo 'Done! Return to Photon. Press Enter to close.'; read -r _"
+        );
+        if !deps::launch_shell_in_terminal(&shell_cmd) {
+            return Err(AppError::Internal(format!(
+                "Could not detect a terminal emulator. Run manually:\n{cmd}"
+            )));
+        }
+        Ok(deps::check_dependencies())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(deps::check_dependencies())
+    }
 }
 
 /// Checks GitHub Releases (`Zatch07/photon`) for a newer version.

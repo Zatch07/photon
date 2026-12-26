@@ -47,6 +47,7 @@ export const store = {
     defaultMode: "client",
     maxHostSessions: null,
     gamepadMode: "auto",
+    linuxCapture: "kms",
   },
   friends: [],
   friendRequests: [],

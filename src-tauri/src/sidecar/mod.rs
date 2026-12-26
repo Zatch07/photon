@@ -12,7 +12,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tokio::task::AbortHandle;
@@ -118,6 +118,7 @@ impl SidecarManager {
         streaming: &StreamingSettings,
         excluded_audio_apps: &[String],
         gamepad_mode: &str,
+        linux_capture: &str,
         peer_username: String,
         keep_alive_if_running: bool,
     ) -> AppResult<String> {
@@ -129,6 +130,27 @@ impl SidecarManager {
             .app_data_dir()
             .map_err(|e| AppError::Internal(format!("Failed to resolve app data dir: {e}")))?
             .join("sunshine");
+
+        let effective_capture: Option<&str> = if cfg!(target_os = "linux") {
+            let requested = linux_capture.trim();
+            if requested.eq_ignore_ascii_case("kms") {
+                let bin = deps::find_sunshine();
+                if deps::check_sunshine_kms_cap(bin.as_deref()) {
+                    Some("kms")
+                } else {
+                    let msg = "KMS capture needs CAP_SYS_ADMIN on sunshine (Settings → Grant KMS Permission). Falling back to auto for this session.";
+                    tracing::warn!("{msg}");
+                    let _ = app.emit("photon://sidecar-warning", msg);
+                    None
+                }
+            } else if requested.eq_ignore_ascii_case("auto") || requested.is_empty() {
+                None
+            } else {
+                Some(requested)
+            }
+        } else {
+            None
+        };
 
         let is_alive = {
             if let Ok(mut guard) = self.sunshine_child.lock() {
@@ -153,6 +175,7 @@ impl SidecarManager {
                 streaming,
                 None,
                 gamepad_mode,
+                effective_capture,
             )?;
             creds
         } else {
@@ -180,6 +203,7 @@ impl SidecarManager {
                 streaming,
                 virtual_sink.as_deref(),
                 gamepad_mode,
+                effective_capture,
             )?;
 
             let conf_arg = conf_path.to_string_lossy().to_string();

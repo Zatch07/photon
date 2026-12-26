@@ -336,6 +336,7 @@ impl ControlHandler {
                             &settings.streaming,
                             &settings.excluded_audio_apps,
                             &settings.gamepad_mode,
+                            &settings.linux_capture,
                             display_username.clone(),
                             existing_count > 0,
                         )

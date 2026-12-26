@@ -191,10 +191,17 @@ pub struct AppSettings {
     /// Sunshine virtual gamepad emulation mode: `"auto"`, `"x360"`, or `"ds4"`.
     #[serde(default = "default_gamepad_mode")]
     pub gamepad_mode: String,
+    /// Linux Sunshine screen capture backend: `"kms"` (default), `"auto"`, `"wlr"`, `"x11"`, `"portal"`, or `"nvfbc"`.
+    #[serde(default = "default_linux_capture")]
+    pub linux_capture: String,
 }
 
 fn default_gamepad_mode() -> String {
     "auto".to_owned()
+}
+
+fn default_linux_capture() -> String {
+    "kms".to_owned()
 }
 
 /// A running Linux PipeWire audio stream shown in Settings -> App Audio Muting.
@@ -293,6 +300,8 @@ pub struct DependencyStatus {
     pub gamepad_label: String,
     #[serde(default)]
     pub gamepad_detail: String,
+    #[serde(default)]
+    pub sunshine_kms_ready: bool,
     pub platform_id: String,
     pub platform_label: String,
     pub install_command: String,

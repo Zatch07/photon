@@ -81,6 +81,7 @@ pub fn check_dependencies() -> DependencyStatus {
         moonlight.is_none(),
         need_gamepad,
     );
+    let sunshine_kms_ready = check_sunshine_kms_cap(sunshine.as_deref());
     let auto_install_supported = !install_command.is_empty();
 
     DependencyStatus {
@@ -92,10 +93,55 @@ pub fn check_dependencies() -> DependencyStatus {
         gamepad_supported,
         gamepad_label,
         gamepad_detail,
+        sunshine_kms_ready,
         platform_id,
         platform_label,
         install_command,
         auto_install_supported,
+    }
+}
+
+/// Checks whether the installed Linux `sunshine` binary has `cap_sys_admin`
+/// required for `capture = kms` (bypasses Hyprland/KDE/GNOME compositors).
+/// Always returns `true` on Windows/macOS where KMS does not apply.
+pub fn check_sunshine_kms_cap(sunshine_path: Option<&Path>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(path) = sunshine_path else {
+            return false;
+        };
+        if path.to_string_lossy().starts_with("flatpak:") {
+            return false;
+        }
+        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        std::process::Command::new("getcap")
+            .arg(&target)
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("cap_sys_admin"))
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = sunshine_path;
+        true
+    }
+}
+
+/// Returns the Linux shell command to grant `cap_sys_admin+p` for `capture = kms`.
+pub fn grant_sunshine_kms_command(sunshine_path: &Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if sunshine_path.to_string_lossy().starts_with("flatpak:") {
+            return None;
+        }
+        let target = std::fs::canonicalize(sunshine_path).unwrap_or_else(|_| sunshine_path.to_path_buf());
+        let escaped = target.to_string_lossy().replace('\'', "'\\''");
+        Some(format!("sudo setcap cap_sys_admin+p '{escaped}'"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = sunshine_path;
+        None
     }
 }
 
@@ -368,6 +414,11 @@ fn build_install_command(
                     pkgs.join(" ")
                 ));
             }
+            if need_sunshine {
+                cmds.push(
+                    "if command -v sunshine >/dev/null 2>&1; then sudo setcap cap_sys_admin+p \"$(readlink -f \"$(command -v sunshine)\")\"; fi".to_owned(),
+                );
+            }
             if need_gamepad {
                 cmds.push(
                     "sudo usermod -aG input \"$USER\" && echo 'Granted input group access for /dev/uinput — log out and back in to apply.'".to_owned(),
@@ -383,6 +434,9 @@ fn build_install_command(
             if need_sunshine {
                 cmds.push(
                     "if command -v paru >/dev/null 2>&1; then paru -S --needed sunshine; elif command -v yay >/dev/null 2>&1; then yay -S --needed sunshine; else flatpak install -y flathub dev.lizardbyte.app.Sunshine; fi".to_owned(),
+                );
+                cmds.push(
+                    "if command -v sunshine >/dev/null 2>&1; then sudo setcap cap_sys_admin+p \"$(readlink -f \"$(command -v sunshine)\")\"; fi".to_owned(),
                 );
             }
             if need_gamepad {

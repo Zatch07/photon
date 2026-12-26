@@ -25,6 +25,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
   const ua = navigator.platform || navigator.userAgent || "";
   const isWindows = /Win/i.test(ua);
   const isMac = /Mac/i.test(ua);
+  const isLinux = !isWindows && !isMac;
   const combinedApps = new Map();
   for (const app of store.audioApps || []) {
     combinedApps.set(app.name, {
@@ -147,7 +148,30 @@ export function renderSettings(root, { rerender, updateTopbar }) {
               <option value="ds4" ${s.gamepadMode === "ds4" ? "selected" : ""}>DualShock 4 / DS4 (up to 16 players)</option>
             </select>
           </div>
+          ${
+            isLinux
+              ? `<div class="field">
+                   <label for="setting-linux-capture">Linux Capture Backend</label>
+                   <select id="setting-linux-capture" class="select">
+                     <option value="kms" ${(s.linuxCapture || "kms") === "kms" ? "selected" : ""}>KMS (recommended — Hyprland, KDE, GNOME, X11)</option>
+                     <option value="auto" ${s.linuxCapture === "auto" ? "selected" : ""}>Auto (Sunshine default)</option>
+                     <option value="wlr" ${s.linuxCapture === "wlr" ? "selected" : ""}>Wayland / wlroots (wlr)</option>
+                     <option value="portal" ${s.linuxCapture === "portal" ? "selected" : ""}>XDG Desktop Portal</option>
+                     <option value="x11" ${s.linuxCapture === "x11" ? "selected" : ""}>X11</option>
+                     <option value="nvfbc" ${s.linuxCapture === "nvfbc" ? "selected" : ""}>NvFBC (NVIDIA)</option>
+                   </select>
+                 </div>`
+              : ""
+          }
         </div>
+        ${
+          isLinux
+            ? `<div class="form-row" style="margin-top: 10px; align-items: center; justify-content: space-between; gap: 10px;">
+                 <span class="list-item-sub">KMS reads directly from the GPU/kernel (fixes black screens on Hyprland/CachyOS/Arch). Requires <code>cap_sys_admin</code> on <code>sunshine</code>.</span>
+                 <button id="grant-kms-btn" class="btn btn-secondary btn-sm" type="button">Grant KMS Permission</button>
+               </div>`
+            : ""
+        }
       </section>
 
       <div style="display: flex; justify-content: flex-end; margin-bottom: 16px;">
@@ -291,6 +315,8 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     const rawMax = root.querySelector("#setting-max-sessions")?.value || "";
     const maxHostSessions = rawMax ? Number(rawMax) : null;
     const gamepadMode = root.querySelector("#setting-gamepad-mode")?.value || "auto";
+    const linuxCapture =
+      root.querySelector("#setting-linux-capture")?.value || store.settings.linuxCapture || "kms";
 
     try {
       const updated = await api.updateSettings({
@@ -305,6 +331,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         defaultMode: store.mode,
         maxHostSessions,
         gamepadMode,
+        linuxCapture,
       });
       store.settings = updated;
       store.identity.username = updated.username;
@@ -374,6 +401,23 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       openSetupModal(status);
     } catch (err) {
       showToast(String(err), "error");
+    }
+  });
+
+  root.querySelector("#grant-kms-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const status = await api.grantSunshineKms();
+      if (status.sunshineKmsReady) {
+        showToast("KMS capture permission (CAP_SYS_ADMIN) is already enabled!", "success");
+      } else {
+        showToast("Opened terminal to grant KMS permission. Enter your sudo password, then host again.", "success");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
     }
   });
 
