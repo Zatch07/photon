@@ -16,6 +16,22 @@ pub const EVENT_PRESENCE_UPDATED: &str = "photon://presence";
 pub const PRESENCE_INTERVAL: Duration = Duration::from_secs(20);
 pub const PRESENCE_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn notify_friend_online(app: &AppHandle, storage: &Storage, display_name: &str) {
+    // Skip initial startup wave so opening Photon doesn't spam notifications for already-online friends.
+    static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let started = STARTED.get_or_init(Instant::now);
+    if started.elapsed() < Duration::from_secs(15) {
+        return;
+    }
+    crate::state::notify_user(
+        app,
+        storage,
+        "Photon — Friend Online",
+        &format!("{display_name} is now online."),
+        true,
+    );
+}
+
 /// Event payload emitted to the frontend whenever friend presence updates.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,6 +211,9 @@ pub async fn sweep_presence(
                     .set_status(&endpoint_id, PresenceStatus::Online)
                     .await;
                 let lat_changed = presence.set_latency(&endpoint_id, rtt_ms).await;
+                if status_changed {
+                    notify_friend_online(&app, &storage, &display_name);
+                }
                 if status_changed || lat_changed {
                     let _ = app.emit(
                         EVENT_PRESENCE_UPDATED,

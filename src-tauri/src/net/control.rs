@@ -9,7 +9,6 @@ use iroh::{
     Endpoint, EndpointId,
 };
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_notification::NotificationExt;
 use tokio::sync::RwLock;
 
 use crate::error::{AppError, AppResult};
@@ -23,7 +22,7 @@ use crate::net::protocol::{
 use crate::net::tunnel::TunnelHandle;
 use crate::net::CONTROL_ALPN;
 use crate::sidecar::SidecarManager;
-use crate::state::{emit_sessions_state, sessions_snapshot, ActiveSession, PendingSessions};
+use crate::state::{emit_sessions_state, next_free_player_slot, notify_user, sessions_snapshot, ActiveSession, PendingSessions};
 use crate::storage::Storage;
 
 pub const EVENT_FRIEND_REQUEST: &str = "photon://friend-request";
@@ -126,10 +125,12 @@ impl ControlHandler {
                     Ok(Some(record)) => {
                         tracing::info!(peer = %remote_str, user = %record.username, "Received friend request");
                         let _ = self.app.emit(EVENT_FRIEND_REQUEST, &record);
-                        notify(
+                        notify_user(
                             &self.app,
+                            &self.storage,
                             "Photon — Friend Request",
                             &format!("{} wants to add you as a friend.", record.username),
+                            true,
                         );
                         Ok(Some(ControlMessage::Ack {
                             accepted: true,
@@ -177,10 +178,12 @@ impl ControlHandler {
                         .set_status(&remote_str, PresenceStatus::Online)
                         .await;
                     let _ = self.app.emit(EVENT_FRIEND_ACCEPTED, &friend);
-                    notify(
+                    notify_user(
                         &self.app,
+                        &self.storage,
                         "Photon — Friend Accepted",
                         &format!("{} accepted your friend request.", friend.username),
+                        true,
                     );
                 }
 
@@ -345,10 +348,12 @@ impl ControlHandler {
                     {
                         Ok(pin) => {
                             tracing::info!(peer = %remote_str, user = %display_username, "Auto-accepted trusted friend session");
-                            notify(
+                            notify_user(
                                 &self.app,
+                                &self.storage,
                                 "Photon — Trusted Friend Connected",
                                 &format!("{display_username} auto-connected with your saved permissions."),
+                                true,
                             );
                             SessionResponse::Accepted {
                                 session_id: session_id.clone(),
@@ -379,10 +384,12 @@ impl ControlHandler {
                     };
 
                     let _ = self.app.emit(EVENT_SESSION_REQUEST, &prompt);
-                    notify(
+                    notify_user(
                         &self.app,
+                        &self.storage,
                         "Photon — Incoming Session Request",
                         &format!("{display_username} wants to connect. Review input permissions in Photon."),
+                        false,
                     );
 
                     match tokio::time::timeout(SESSION_APPROVAL_TIMEOUT, rx).await {
@@ -399,6 +406,12 @@ impl ControlHandler {
 
                 if let SessionResponse::Accepted { permissions, .. } = &response {
                     let my_mode = *self.mode.read().await;
+                    let mut guard = self.active_sessions.write().await;
+                    let slot = if my_mode == AppMode::Host {
+                        Some(next_free_player_slot(&guard))
+                    } else {
+                        None
+                    };
                     let session = ActiveSession {
                         session_id: session_id.clone(),
                         peer_endpoint_id: remote_str.clone(),
@@ -406,8 +419,8 @@ impl ControlHandler {
                         role: my_mode,
                         permissions: *permissions,
                         tunnel_active: false,
+                        player_slot: slot,
                     };
-                    let mut guard = self.active_sessions.write().await;
                     guard.insert(remote_str, session);
                     let snap = sessions_snapshot(&guard);
                     emit_sessions_state(&self.app, &snap);
@@ -642,10 +655,4 @@ pub async fn send_session_end(
     };
     let _ = send_control_message(endpoint, target_endpoint_id, &msg, CONTROL_CALL_TIMEOUT).await;
     Ok(())
-}
-
-fn notify(app: &AppHandle, title: &str, body: &str) {
-    if let Err(err) = app.notification().builder().title(title).body(body).show() {
-        tracing::debug!(%err, "Native notification could not be displayed");
-    }
 }

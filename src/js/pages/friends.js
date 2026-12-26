@@ -154,6 +154,27 @@ export function renderFriends(root, { rerender, updateBadges }) {
                          <span>Trusted Auto-Accept</span>
                        </label>
                      </div>
+                     <div class="friend-perms-row" style="margin-top: 6px; gap: 6px; flex-wrap: wrap;">
+                       <span class="list-item-sub" style="margin-right: 2px;">Client Quality:</span>
+                       <select class="select input-sm friend-prof-res" data-id="${escapeHtml(friend.endpointId)}" style="width: auto; min-width: 112px;">
+                         <option value="" ${!friend.streamingProfile ? "selected" : ""}>Global default</option>
+                         <option value="1280x720" ${friend.streamingProfile?.resolution?.height === 720 ? "selected" : ""}>720p</option>
+                         <option value="1920x1080" ${friend.streamingProfile?.resolution?.height === 1080 ? "selected" : ""}>1080p</option>
+                         <option value="2560x1440" ${friend.streamingProfile?.resolution?.height === 1440 ? "selected" : ""}>1440p</option>
+                       </select>
+                       <select class="select input-sm friend-prof-fps" data-id="${escapeHtml(friend.endpointId)}" style="width: auto; min-width: 82px;">
+                         <option value="30" ${(friend.streamingProfile?.fps || 60) === 30 ? "selected" : ""}>30 FPS</option>
+                         <option value="60" ${(friend.streamingProfile?.fps || 60) === 60 ? "selected" : ""}>60 FPS</option>
+                         <option value="120" ${(friend.streamingProfile?.fps || 60) === 120 ? "selected" : ""}>120 FPS</option>
+                       </select>
+                       <select class="select input-sm friend-prof-bps" data-id="${escapeHtml(friend.endpointId)}" style="width: auto; min-width: 92px;">
+                         <option value="10000" ${(friend.streamingProfile?.bitrateKbps || 20000) === 10000 ? "selected" : ""}>10 Mbps</option>
+                         <option value="15000" ${(friend.streamingProfile?.bitrateKbps || 20000) === 15000 ? "selected" : ""}>15 Mbps</option>
+                         <option value="20000" ${(friend.streamingProfile?.bitrateKbps || 20000) === 20000 ? "selected" : ""}>20 Mbps</option>
+                         <option value="40000" ${(friend.streamingProfile?.bitrateKbps || 20000) === 40000 ? "selected" : ""}>40 Mbps</option>
+                       </select>
+                       <button class="btn btn-secondary btn-sm save-prof-btn" type="button" data-id="${escapeHtml(friend.endpointId)}">Save Quality</button>
+                     </div>
                    </div>`;
                  })
                  .join("")}
@@ -306,6 +327,38 @@ export function renderFriends(root, { rerender, updateBadges }) {
       if (e.key === "Enter") {
         e.preventDefault();
         input.closest(".friend-settings-row")?.querySelector(".save-nick-btn")?.click();
+      }
+    });
+  });
+
+  root.querySelectorAll(".save-prof-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const endpointId = btn.getAttribute("data-id");
+      const row = btn.closest(".friend-settings-row");
+      const resVal = row?.querySelector(".friend-prof-res")?.value || "";
+      const fps = Number(row?.querySelector(".friend-prof-fps")?.value) || 60;
+      const bitrateKbps = Number(row?.querySelector(".friend-prof-bps")?.value) || 20000;
+      if (!endpointId) return;
+      btn.disabled = true;
+      try {
+        let profile = null;
+        if (resVal) {
+          const [w, h] = resVal.split("x").map(Number);
+          profile = { bitrateKbps, resolution: { width: w, height: h }, fps };
+        }
+        const updated = await api.updateFriendStreamingProfile(endpointId, profile);
+        const idx = store.friends.findIndex((f) => f.endpointId === updated.endpointId);
+        if (idx >= 0) store.friends[idx] = updated;
+        showToast(
+          profile
+            ? `Saved ${profile.resolution.height}p · ${fps} FPS · ${Math.round(bitrateKbps / 1000)} Mbps for ${updated.username}.`
+            : `Reset ${updated.username} to global default quality.`,
+          "success"
+        );
+        rerender();
+      } catch (err) {
+        showToast(String(err), "error");
+        btn.disabled = false;
       }
     });
   });

@@ -277,6 +277,90 @@ pub async fn update_friend_nickname(
     Ok(friend)
 }
 
+/// Saves or clears a friend's per-friend streaming quality profile (used when connecting as Client).
+#[tauri::command]
+pub async fn update_friend_streaming_profile(
+    state: State<'_, AppState>,
+    endpoint_id: String,
+    profile: Option<crate::models::StreamingSettings>,
+) -> AppResult<Friend> {
+    let mut friend = state
+        .storage
+        .update_friend_streaming_profile(&endpoint_id, profile.as_ref())?;
+    let with_presence = state.presence.apply_to_friends(vec![friend.clone()]).await;
+    if let Some(updated) = with_presence.into_iter().next() {
+        friend = updated;
+    }
+    Ok(friend)
+}
+
+/// Applies updated Host input permissions mid-session by reloading Sunshine with the new config.
+/// Upstream Sunshine reads `mouse`/`keyboard`/`controller` at startup rather than on `/api/config`,
+/// so this briefly restarts Sunshine (~2–3s) while keeping Photon's QUIC sessions alive.
+#[tauri::command]
+pub async fn update_live_permissions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    permissions: InputPermissions,
+) -> AppResult<Vec<crate::models::ActiveSessionInfo>> {
+    let mode = *state.mode.read().await;
+    if mode != AppMode::Host {
+        return Err(AppError::InvalidInput(
+            "Only Host mode can change live input permissions.".into(),
+        ));
+    }
+    let first_peer = {
+        let guard = state.active_sessions.read().await;
+        match guard.values().next() {
+            Some(s) => s.peer_username.clone(),
+            None => {
+                return Err(AppError::InvalidInput(
+                    "No active Host session to update.".into(),
+                ));
+            }
+        }
+    };
+    let settings = state.storage.get_settings()?;
+    state.sidecars.stop_sunshine();
+    state
+        .sidecars
+        .start_sunshine_host(
+            &app,
+            permissions,
+            &settings.streaming,
+            &settings.excluded_audio_apps,
+            &settings.gamepad_mode,
+            &settings.linux_capture,
+            &settings.host_encoder,
+            first_peer,
+            false,
+        )
+        .await?;
+
+    let snap = {
+        let mut guard = state.active_sessions.write().await;
+        for session in guard.values_mut() {
+            session.permissions = permissions;
+        }
+        sessions_snapshot(&guard)
+    };
+    emit_sessions_state(&app, &snap);
+    Ok(snap)
+}
+
+/// Returns whether Photon is configured to launch automatically on OS login.
+#[tauri::command]
+pub fn get_autostart() -> bool {
+    crate::autostart::is_enabled()
+}
+
+/// Enables or disables starting Photon automatically on OS login.
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> AppResult<bool> {
+    crate::autostart::set_enabled(enabled)?;
+    Ok(crate::autostart::is_enabled())
+}
+
 /// Accepts a pending friend request, saves the peer permanently (with optional local nickname),
 /// and replies with `FriendAccept`.
 #[tauri::command]
@@ -479,13 +563,19 @@ pub async fn send_session_request(
             *state.client_tunnel.write().await = Some(tunnel);
 
             // Spawn Moonlight targeting 127.0.0.1 over the tunnel (using an isolated profile per friend).
+            // Prefer the friend's custom streaming profile override when configured.
             let settings = state.storage.get_settings()?;
+            let effective_streaming = state
+                .storage
+                .get_friend(&endpoint_id)?
+                .and_then(|f| f.streaming_profile)
+                .unwrap_or_else(|| settings.streaming.clone());
             if let Err(err) = state
                 .sidecars
                 .start_moonlight_client(
                     &app,
                     &endpoint_id,
-                    &settings.streaming,
+                    &effective_streaming,
                     &settings.client_mouse_mode,
                     pairing_pin.as_deref(),
                 )
@@ -507,6 +597,7 @@ pub async fn send_session_request(
                 role: my_mode,
                 permissions,
                 tunnel_active: true,
+                player_slot: None,
             };
             let info = session.to_info();
             let snap = {

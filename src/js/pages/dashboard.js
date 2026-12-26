@@ -279,6 +279,11 @@ export function renderDashboard(root, { navigate, rerender }) {
                 <div class="session-banner-top">
                   <div class="session-banner-title">
                     <span class="status-dot ${s.tunnelActive ? "online" : "offline"}" aria-hidden="true"></span>
+                    ${
+                      isHost && s.playerSlot
+                        ? `<span class="badge badge-accent mono" title="Co-op player slot (join order)">P${s.playerSlot}</span>`
+                        : ""
+                    }
                     Connected to <strong>${escapeHtml(s.peerUsername)}</strong>
                     <span class="badge ${s.tunnelActive ? "badge-online" : "badge-accent"}">
                       ${s.tunnelActive ? "QUIC Tunnel Live" : "Negotiating"}
@@ -327,15 +332,27 @@ export function renderDashboard(root, { navigate, rerender }) {
                     · UDP ${escapeHtml((s.udpPorts || []).join(", "))}
                   </div>
                   <div class="perm-pills">
-                    <span class="badge ${s.permissions?.gamepad ? "badge-online" : ""}">
-                      Gamepad ${s.permissions?.gamepad ? "ON" : "OFF"}
-                    </span>
-                    <span class="badge ${s.permissions?.mouse ? "badge-online" : ""}">
-                      Mouse ${s.permissions?.mouse ? "ON" : "OFF"}
-                    </span>
-                    <span class="badge ${s.permissions?.keyboard ? "badge-online" : ""}">
-                      Keyboard ${s.permissions?.keyboard ? "ON" : "OFF"}
-                    </span>
+                    ${
+                      isHost
+                        ? `<button type="button" class="badge live-perm-btn ${s.permissions?.gamepad ? "badge-online" : ""}" data-perm="gamepad" title="Toggle Gamepad mid-session (reloads Sunshine ~2–3s)">
+                             Gamepad ${s.permissions?.gamepad ? "ON" : "OFF"}
+                           </button>
+                           <button type="button" class="badge live-perm-btn ${s.permissions?.mouse ? "badge-online" : ""}" data-perm="mouse" title="Toggle Mouse mid-session (reloads Sunshine ~2–3s)">
+                             Mouse ${s.permissions?.mouse ? "ON" : "OFF"}
+                           </button>
+                           <button type="button" class="badge live-perm-btn ${s.permissions?.keyboard ? "badge-online" : ""}" data-perm="keyboard" title="Toggle Keyboard mid-session (reloads Sunshine ~2–3s)">
+                             Keyboard ${s.permissions?.keyboard ? "ON" : "OFF"}
+                           </button>`
+                        : `<span class="badge ${s.permissions?.gamepad ? "badge-online" : ""}">
+                             Gamepad ${s.permissions?.gamepad ? "ON" : "OFF"}
+                           </span>
+                           <span class="badge ${s.permissions?.mouse ? "badge-online" : ""}">
+                             Mouse ${s.permissions?.mouse ? "ON" : "OFF"}
+                           </span>
+                           <span class="badge ${s.permissions?.keyboard ? "badge-online" : ""}">
+                             Keyboard ${s.permissions?.keyboard ? "ON" : "OFF"}
+                           </span>`
+                    }
                   </div>
                 </div>
               </section>
@@ -787,6 +804,36 @@ export function renderDashboard(root, { navigate, rerender }) {
       btn.disabled = false;
       btn.textContent = "Stop Background Sunshine";
     }
+  });
+
+  root.querySelectorAll(".live-perm-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const key = btn.getAttribute("data-perm");
+      const current = sessions[0]?.permissions || { gamepad: true, mouse: true, keyboard: true };
+      if (!key) return;
+      const nextPerms = {
+        gamepad: Boolean(current.gamepad),
+        mouse: Boolean(current.mouse),
+        keyboard: Boolean(current.keyboard),
+        [key]: !current[key],
+      };
+      root.querySelectorAll(".live-perm-btn").forEach((b) => {
+        b.disabled = true;
+      });
+      showToast("Applying permission change — reloading Sunshine (~2–3s)…");
+      try {
+        const snap = await api.updateLivePermissions(nextPerms);
+        store.activeSessions = snap;
+        store.activeSession = snap[0] || null;
+        showToast("Permissions updated!", "success");
+        rerender();
+      } catch (err) {
+        showToast(String(err), "error");
+        root.querySelectorAll(".live-perm-btn").forEach((b) => {
+          b.disabled = false;
+        });
+      }
+    });
   });
 
   root.querySelectorAll(".disconnect-peer-btn").forEach((btn) => {

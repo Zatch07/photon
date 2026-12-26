@@ -28,6 +28,8 @@ export const api = {
     invoke("update_friend_permissions", { endpointId, permissions, autoAccept }),
   updateFriendNickname: (endpointId, nickname) =>
     invoke("update_friend_nickname", { endpointId, nickname: nickname || null }),
+  updateFriendStreamingProfile: (endpointId, profile) =>
+    invoke("update_friend_streaming_profile", { endpointId, profile: profile || null }),
 
   listFriendRequests: () => invoke("list_friend_requests"),
   sendFriendRequest: (endpointId, alias) =>
@@ -39,6 +41,8 @@ export const api = {
 
   getSettings: () => invoke("get_settings"),
   updateSettings: (settings) => invoke("update_settings", { settings }),
+  getAutostart: () => invoke("get_autostart"),
+  setAutostart: (enabled) => invoke("set_autostart", { enabled }),
 
   listAudioApps: () => invoke("list_audio_apps"),
   setAudioAppExcluded: (appName, excluded) =>
@@ -49,6 +53,7 @@ export const api = {
     invoke("respond_session_request", { sessionId, accepted, permissions }),
   reportClientInput: (activity) => invoke("report_client_input", { activity }),
   sendChatMessage: (text) => invoke("send_chat_message", { text }),
+  updateLivePermissions: (permissions) => invoke("update_live_permissions", { permissions }),
   stopSession: (peerEndpointId) =>
     invoke("stop_session", { peerEndpointId: peerEndpointId || null }),
 

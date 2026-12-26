@@ -52,7 +52,7 @@ export function inputCheckMarkup({ mode = "client", session = null, sessions = [
               const gOff = s.permissions?.gamepad === false;
               return `
                 <div class="multi-input-row" data-peer-id="${pid}">
-                  <span class="multi-input-name">${name}</span>
+                  <span class="multi-input-name">${s.playerSlot ? `<span class="badge badge-accent mono" style="margin-right: 6px;">P${s.playerSlot}</span>` : ""}${name}</span>
                   <div class="multi-input-pills">
                     <span class="input-mini-pill ${mOff ? "is-perm-off" : ""}" data-kind="mouse">${MOUSE_ICON}<span>Mouse</span></span>
                     <span class="input-mini-pill ${kOff ? "is-perm-off" : ""}" data-kind="keyboard">${KEYBOARD_ICON}<span>Keys</span></span>
@@ -69,10 +69,11 @@ export function inputCheckMarkup({ mode = "client", session = null, sessions = [
 
   const single = showingRemote ? activeList[0] : session;
   const peer = showingRemote ? escapeHtml(single.peerUsername || "Client") : "";
+  const singleSlot = showingRemote && single.playerSlot ? `P${single.playerSlot} · ` : "";
   const badgeText = showingRemote
     ? single.tunnelActive
-      ? `Client: ${peer}`
-      : `Waiting: ${peer}`
+      ? `${singleSlot}${peer}`
+      : `Waiting: ${singleSlot}${peer}`
     : session && mode === "client" && session.tunnelActive
       ? "Local → Host"
       : "Local";

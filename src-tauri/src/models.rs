@@ -49,6 +49,9 @@ pub struct Friend {
     pub default_permissions: InputPermissions,
     #[serde(default)]
     pub auto_accept: bool,
+    /// Optional per-friend streaming quality override (falls back to global `settings.streaming`).
+    #[serde(default)]
+    pub streaming_profile: Option<StreamingSettings>,
 }
 
 /// Direction of a pending friend request.
@@ -200,6 +203,13 @@ pub struct AppSettings {
     /// Host Sunshine video encoder: `"smart"` (default: `vaapi` on Linux AMD/Intel), `"auto"`, `"vaapi"`, `"nvenc"`, `"vulkan"`, or `"software"`.
     #[serde(default = "default_host_encoder")]
     pub host_encoder: String,
+    /// When `true` (default), closing the window hides Photon to the system tray so Host/P2P stays online.
+    /// When `false`, clicking the window close button quits Photon and tears down sidecars immediately.
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
+    /// When `true` (default), shows native OS notifications for requests, friend online, and chat while unfocused.
+    #[serde(default = "default_desktop_notifications")]
+    pub desktop_notifications: bool,
 }
 
 fn default_gamepad_mode() -> String {
@@ -216,6 +226,14 @@ fn default_client_mouse_mode() -> String {
 
 fn default_host_encoder() -> String {
     "smart".to_owned()
+}
+
+fn default_close_to_tray() -> bool {
+    true
+}
+
+fn default_desktop_notifications() -> bool {
+    true
 }
 
 /// A running Linux PipeWire audio stream shown in Settings -> App Audio Muting.
@@ -287,6 +305,9 @@ pub struct ActiveSessionInfo {
     pub tunnel_active: bool,
     pub tcp_ports: Vec<u16>,
     pub udp_ports: Vec<u16>,
+    /// Assigned 1-based co-op player slot (`P1`, `P2`, ...) on Host sessions.
+    #[serde(default)]
+    pub player_slot: Option<u32>,
 }
 
 /// Result returned from `send_session_request`.

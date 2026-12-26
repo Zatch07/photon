@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod autostart;
 pub mod commands;
 pub mod error;
 pub mod logging;
@@ -123,6 +124,10 @@ pub fn run() {
             commands::remove_friend,
             commands::update_friend_permissions,
             commands::update_friend_nickname,
+            commands::update_friend_streaming_profile,
+            commands::update_live_permissions,
+            commands::get_autostart,
+            commands::set_autostart,
             commands::list_friend_requests,
             commands::send_friend_request,
             commands::retry_friend_request,
@@ -149,15 +154,26 @@ pub fn run() {
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let is_quitting = window
-                    .app_handle()
+                let app_handle = window.app_handle();
+                let (is_quitting, close_to_tray) = app_handle
                     .try_state::<AppState>()
-                    .map(|s| s.is_quitting())
-                    .unwrap_or(false);
+                    .map(|s| {
+                        let keep_in_tray = s
+                            .storage
+                            .get_settings()
+                            .map(|cfg| cfg.close_to_tray)
+                            .unwrap_or(true);
+                        (s.is_quitting(), keep_in_tray)
+                    })
+                    .unwrap_or((false, true));
                 if !is_quitting {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    let _ = window.app_handle().emit("photon://hidden-to-tray", ());
+                    if close_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let _ = app_handle.emit("photon://hidden-to-tray", ());
+                    } else if let Some(state) = app_handle.try_state::<AppState>() {
+                        state.request_quit();
+                    }
                 }
             }
         })

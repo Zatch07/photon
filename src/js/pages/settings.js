@@ -76,6 +76,27 @@ export function renderSettings(root, { rerender, updateTopbar }) {
             <label>Permanent EndpointId</label>
             <input class="input mono" type="text" value="${escapeHtml(store.identity.endpointId)}" readonly />
           </div>
+          <div class="field">
+            <label for="setting-close-behavior">When Closing Window</label>
+            <select id="setting-close-behavior" class="select">
+              <option value="tray" ${s.closeToTray !== false ? "selected" : ""}>Minimize to system tray (keep P2P online)</option>
+              <option value="quit" ${s.closeToTray === false ? "selected" : ""}>Quit Photon completely</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="setting-notifications">Desktop Notifications</label>
+            <select id="setting-notifications" class="select">
+              <option value="on" ${s.desktopNotifications !== false ? "selected" : ""}>Enabled (requests, friend online, chat while hidden)</option>
+              <option value="off" ${s.desktopNotifications === false ? "selected" : ""}>Muted</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="setting-autostart">Start Photon on Login</label>
+            <select id="setting-autostart" class="select">
+              <option value="off">Off</option>
+              <option value="on">Launch automatically on login</option>
+            </select>
+          </div>
         </div>
       </section>
 
@@ -341,6 +362,11 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     </section>
   `;
 
+  api.getAutostart?.().then((enabled) => {
+    const el = root.querySelector("#setting-autostart");
+    if (el) el.value = enabled ? "on" : "off";
+  }).catch(() => {});
+
   root.querySelector("#settings-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const username = root.querySelector("#setting-username").value.trim();
@@ -357,6 +383,12 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       root.querySelector("#setting-linux-capture")?.value || store.settings.linuxCapture || "smart";
     const hostEncoder =
       root.querySelector("#setting-host-encoder")?.value || store.settings.hostEncoder || "smart";
+    const closeToTray =
+      (root.querySelector("#setting-close-behavior")?.value || "tray") !== "quit";
+    const desktopNotifications =
+      (root.querySelector("#setting-notifications")?.value || "on") !== "off";
+    const autostartEnabled =
+      (root.querySelector("#setting-autostart")?.value || "off") === "on";
 
     try {
       const updated = await api.updateSettings({
@@ -374,7 +406,10 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         linuxCapture,
         clientMouseMode,
         hostEncoder,
+        closeToTray,
+        desktopNotifications,
       });
+      await api.setAutostart(autostartEnabled);
       store.settings = updated;
       store.identity.username = updated.username;
       updateTopbar();

@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::Connection;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{oneshot, RwLock};
 
 use crate::models::{ActiveSessionInfo, AppMode, InputPermissions};
@@ -34,8 +35,48 @@ pub struct AppState {
 /// Returns a stably sorted snapshot of all active sessions for UI emission.
 pub fn sessions_snapshot(map: &HashMap<String, ActiveSession>) -> Vec<ActiveSessionInfo> {
     let mut list: Vec<ActiveSessionInfo> = map.values().map(ActiveSession::to_info).collect();
-    list.sort_by_key(|s| s.peer_username.to_lowercase());
+    list.sort_by(|a, b| {
+        a.player_slot
+            .unwrap_or(u32::MAX)
+            .cmp(&b.player_slot.unwrap_or(u32::MAX))
+            .then_with(|| a.peer_username.to_lowercase().cmp(&b.peer_username.to_lowercase()))
+    });
     list
+}
+
+/// Returns the lowest available 1-based co-op player slot (`1, 2, 3, ...`) for a new Host session.
+pub fn next_free_player_slot(map: &HashMap<String, ActiveSession>) -> u32 {
+    let used: std::collections::HashSet<u32> = map.values().filter_map(|s| s.player_slot).collect();
+    (1..).find(|n| !used.contains(n)).unwrap_or(1)
+}
+
+/// Shows a native OS notification if enabled in Settings (optionally skipped when window is focused).
+pub fn notify_user(
+    app: &AppHandle,
+    storage: &Storage,
+    title: &str,
+    body: &str,
+    only_when_unfocused: bool,
+) {
+    let enabled = storage
+        .get_settings()
+        .map(|s| s.desktop_notifications)
+        .unwrap_or(true);
+    if !enabled {
+        return;
+    }
+    if only_when_unfocused {
+        if let Some(win) = app.get_webview_window("main") {
+            let visible = win.is_visible().unwrap_or(false);
+            let focused = win.is_focused().unwrap_or(false);
+            if visible && focused {
+                return;
+            }
+        }
+    }
+    if let Err(err) = app.notification().builder().title(title).body(body).show() {
+        tracing::debug!(%err, "Native notification could not be displayed");
+    }
 }
 
 /// Emits both `photon://sessions-state` (list) and `photon://session-state` (first/legacy).
@@ -122,6 +163,7 @@ pub struct ActiveSession {
     pub role: AppMode,
     pub permissions: InputPermissions,
     pub tunnel_active: bool,
+    pub player_slot: Option<u32>,
 }
 
 impl ActiveSession {
@@ -135,6 +177,7 @@ impl ActiveSession {
             tunnel_active: self.tunnel_active,
             tcp_ports: SUNSHINE_TCP_PORTS.to_vec(),
             udp_ports: SUNSHINE_UDP_PORTS.to_vec(),
+            player_slot: self.player_slot,
         }
     }
 }
@@ -166,5 +209,33 @@ impl AppState {
 
     pub fn is_quitting(&self) -> bool {
         self.quitting.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_session(id: &str, slot: Option<u32>) -> ActiveSession {
+        ActiveSession {
+            session_id: id.to_owned(),
+            peer_endpoint_id: id.to_owned(),
+            peer_username: id.to_owned(),
+            role: AppMode::Host,
+            permissions: InputPermissions::default(),
+            tunnel_active: true,
+            player_slot: slot,
+        }
+    }
+
+    #[test]
+    fn assigns_lowest_free_player_slot() {
+        let mut map = HashMap::new();
+        assert_eq!(next_free_player_slot(&map), 1);
+        map.insert("a".into(), dummy_session("a", Some(1)));
+        map.insert("c".into(), dummy_session("c", Some(3)));
+        assert_eq!(next_free_player_slot(&map), 2);
+        map.insert("b".into(), dummy_session("b", Some(2)));
+        assert_eq!(next_free_player_slot(&map), 4);
     }
 }

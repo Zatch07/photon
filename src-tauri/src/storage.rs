@@ -37,19 +37,25 @@ CREATE TABLE IF NOT EXISTS settings (
     linux_capture      TEXT NOT NULL DEFAULT 'smart',
     client_mouse_mode  TEXT NOT NULL DEFAULT 'desktop',
     host_encoder       TEXT NOT NULL DEFAULT 'smart',
-    updated_at         TEXT NOT NULL
+    close_to_tray         INTEGER NOT NULL DEFAULT 1,
+    desktop_notifications INTEGER NOT NULL DEFAULT 1,
+    updated_at            TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS friends (
-    endpoint_id   TEXT PRIMARY KEY,
-    username      TEXT NOT NULL,
-    nickname      TEXT,
-    added_at      TEXT NOT NULL,
-    last_seen_at  TEXT,
-    perm_gamepad  INTEGER NOT NULL DEFAULT 1,
-    perm_mouse    INTEGER NOT NULL DEFAULT 1,
-    perm_keyboard INTEGER NOT NULL DEFAULT 1,
-    auto_accept   INTEGER NOT NULL DEFAULT 0
+    endpoint_id       TEXT PRIMARY KEY,
+    username          TEXT NOT NULL,
+    nickname          TEXT,
+    added_at          TEXT NOT NULL,
+    last_seen_at      TEXT,
+    perm_gamepad      INTEGER NOT NULL DEFAULT 1,
+    perm_mouse        INTEGER NOT NULL DEFAULT 1,
+    perm_keyboard     INTEGER NOT NULL DEFAULT 1,
+    auto_accept       INTEGER NOT NULL DEFAULT 0,
+    pref_bitrate_kbps INTEGER,
+    pref_res_width    INTEGER,
+    pref_res_height   INTEGER,
+    pref_fps          INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS friend_requests (
@@ -110,6 +116,10 @@ impl Storage {
             ("perm_mouse", "INTEGER NOT NULL DEFAULT 1"),
             ("perm_keyboard", "INTEGER NOT NULL DEFAULT 1"),
             ("auto_accept", "INTEGER NOT NULL DEFAULT 0"),
+            ("pref_bitrate_kbps", "INTEGER"),
+            ("pref_res_width", "INTEGER"),
+            ("pref_res_height", "INTEGER"),
+            ("pref_fps", "INTEGER"),
         ];
         for (col, ddl) in additions {
             if !existing.iter().any(|name| name == col) {
@@ -155,6 +165,18 @@ impl Storage {
         if !set_cols.iter().any(|name| name == "host_encoder") {
             conn.execute(
                 "ALTER TABLE settings ADD COLUMN host_encoder TEXT NOT NULL DEFAULT 'smart'",
+                [],
+            )?;
+        }
+        if !set_cols.iter().any(|name| name == "close_to_tray") {
+            conn.execute(
+                "ALTER TABLE settings ADD COLUMN close_to_tray INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
+        if !set_cols.iter().any(|name| name == "desktop_notifications") {
+            conn.execute(
+                "ALTER TABLE settings ADD COLUMN desktop_notifications INTEGER NOT NULL DEFAULT 1",
                 [],
             )?;
         }
@@ -240,7 +262,7 @@ impl Storage {
     /// Returns full persisted application settings.
     pub fn get_settings(&self) -> AppResult<AppSettings> {
         let conn = self.lock_conn()?;
-        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder): (
+        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications): (
             String,
             Option<String>,
             u32,
@@ -253,8 +275,10 @@ impl Storage {
             String,
             String,
             String,
+            i64,
+            i64,
         ) = conn.query_row(
-            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder
+            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications
              FROM settings WHERE id = 1",
             [],
             |r| {
@@ -271,6 +295,8 @@ impl Storage {
                     r.get(9)?,
                     r.get(10)?,
                     r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
                 ))
             },
         )?;
@@ -296,6 +322,8 @@ impl Storage {
             linux_capture: normalize_linux_capture(&linux_capture),
             client_mouse_mode: normalize_client_mouse_mode(&client_mouse_mode),
             host_encoder: normalize_host_encoder(&host_encoder),
+            close_to_tray: close_to_tray != 0,
+            desktop_notifications: desktop_notifications != 0,
         })
     }
 
@@ -336,6 +364,8 @@ impl Storage {
         let linux_capture = normalize_linux_capture(&next.linux_capture);
         let client_mouse_mode = normalize_client_mouse_mode(&next.client_mouse_mode);
         let host_encoder = normalize_host_encoder(&next.host_encoder);
+        let close_to_tray = if next.close_to_tray { 1i64 } else { 0i64 };
+        let desktop_notifications = if next.desktop_notifications { 1i64 } else { 0i64 };
         let now = Utc::now().to_rfc3339();
 
         let mut conn = self.lock_conn()?;
@@ -354,9 +384,11 @@ impl Storage {
                  linux_capture = ?10,
                  client_mouse_mode = ?11,
                  host_encoder = ?12,
-                 updated_at = ?13
+                 close_to_tray = ?13,
+                 desktop_notifications = ?14,
+                 updated_at = ?15
              WHERE id = 1",
-            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, now],
+            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, now],
         )?;
 
         tx.execute("DELETE FROM excluded_audio_apps", [])?;
@@ -391,7 +423,8 @@ impl Storage {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT endpoint_id, username, nickname, added_at, last_seen_at,
-                    perm_gamepad, perm_mouse, perm_keyboard, auto_accept
+                    perm_gamepad, perm_mouse, perm_keyboard, auto_accept,
+                    pref_bitrate_kbps, pref_res_width, pref_res_height, pref_fps
              FROM friends ORDER BY LOWER(COALESCE(NULLIF(TRIM(nickname), ''), username)) ASC",
         )?;
         let rows = stmt
@@ -406,7 +439,8 @@ impl Storage {
         let row = conn
             .query_row(
                 "SELECT endpoint_id, username, nickname, added_at, last_seen_at,
-                        perm_gamepad, perm_mouse, perm_keyboard, auto_accept
+                        perm_gamepad, perm_mouse, perm_keyboard, auto_accept,
+                        pref_bitrate_kbps, pref_res_width, pref_res_height, pref_fps
                  FROM friends WHERE endpoint_id = ?1",
                 params![endpoint_id],
                 row_to_friend,
@@ -457,6 +491,39 @@ impl Storage {
                 auto_accept as i64,
                 endpoint_id
             ],
+        )?;
+        if updated == 0 {
+            return Err(AppError::NotFound("Friend not found in whitelist".into()));
+        }
+        drop(conn);
+        self.get_friend(endpoint_id)?
+            .ok_or_else(|| AppError::NotFound("Friend not found in whitelist".into()))
+    }
+
+    /// Saves or clears a friend's custom streaming quality profile.
+    pub fn update_friend_streaming_profile(
+        &self,
+        endpoint_id: &str,
+        profile: Option<&StreamingSettings>,
+    ) -> AppResult<Friend> {
+        let (bitrate, width, height, fps) = match profile {
+            Some(p) => (
+                Some(p.bitrate_kbps.clamp(1_000, 150_000)),
+                Some(p.resolution.width.max(640)),
+                Some(p.resolution.height.max(360)),
+                Some(p.fps.clamp(15, 240)),
+            ),
+            None => (None, None, None, None),
+        };
+        let conn = self.lock_conn()?;
+        let updated = conn.execute(
+            "UPDATE friends
+             SET pref_bitrate_kbps = ?1,
+                 pref_res_width = ?2,
+                 pref_res_height = ?3,
+                 pref_fps = ?4
+             WHERE endpoint_id = ?5",
+            params![bitrate, width, height, fps, endpoint_id],
         )?;
         if updated == 0 {
             return Err(AppError::NotFound("Friend not found in whitelist".into()));
@@ -870,6 +937,19 @@ fn row_to_friend(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
             keyboard: r.get::<_, i64>(7)? != 0,
         },
         auto_accept: r.get::<_, i64>(8)? != 0,
+        streaming_profile: match (
+            r.get::<_, Option<u32>>(9)?,
+            r.get::<_, Option<u32>>(10)?,
+            r.get::<_, Option<u32>>(11)?,
+            r.get::<_, Option<u32>>(12)?,
+        ) {
+            (Some(bitrate_kbps), Some(width), Some(height), Some(fps)) => Some(StreamingSettings {
+                bitrate_kbps,
+                resolution: ResolutionPreset { width, height },
+                fps,
+            }),
+            _ => None,
+        },
     })
 }
 

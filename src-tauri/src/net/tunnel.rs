@@ -436,6 +436,7 @@ impl ProtocolHandler for TunnelHandler {
         let udp_map_rx = Arc::clone(&udp_map);
         let app_input = self.app.clone();
         let chat_sender = peer_username.clone();
+        let chat_storage = Arc::clone(&self.storage);
         let input_peer_id = remote_id.clone();
         let dgram_join = tokio::spawn(async move {
             loop {
@@ -451,6 +452,13 @@ impl ProtocolHandler for TunnelHandler {
                             }
                             if port == CHAT_MESSAGE_PORT {
                                 if let Some(text) = decode_chat_datagram(payload) {
+                                    crate::state::notify_user(
+                                        &app_input,
+                                        &chat_storage,
+                                        &format!("Photon — {chat_sender}"),
+                                        &text,
+                                        true,
+                                    );
                                     let _ = app_input.emit(
                                         EVENT_CHAT_MESSAGE,
                                         make_chat_payload(chat_sender.clone(), text, false),
@@ -801,6 +809,15 @@ pub async fn start_client_tunnel(
                     if let Some((port, payload)) = decode_udp_datagram(&frame) {
                         if port == CHAT_MESSAGE_PORT {
                             if let Some(text) = decode_chat_datagram(payload) {
+                                if let Some(st) = tauri::Manager::try_state::<crate::state::AppState>(&app_chat) {
+                                    crate::state::notify_user(
+                                        &app_chat,
+                                        &st.storage,
+                                        &format!("Photon — {host_username}"),
+                                        &text,
+                                        true,
+                                    );
+                                }
                                 let _ = app_chat.emit(
                                     EVENT_CHAT_MESSAGE,
                                     make_chat_payload(host_username.clone(), text, false),
