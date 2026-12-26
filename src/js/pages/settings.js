@@ -252,7 +252,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       </div>
     </section>
 
-    <section class="card">
+    <section class="card" id="streaming-engines-section">
       <div class="session-banner-top" style="margin-bottom: 6px;">
         <div>
           <h2 class="card-title">Streaming Engines (Sunshine &amp; Moonlight)</h2>
@@ -488,6 +488,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       store.depStatus = status;
       openSetupModal(status, (updated) => {
         store.depStatus = updated;
+        updateTopbar();
         rerender();
       });
     } catch (err) {

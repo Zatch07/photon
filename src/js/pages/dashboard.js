@@ -1,6 +1,7 @@
 import { api } from "../api.js";
 import { inputCheckMarkup, mountInputCheck } from "../components/input-check.js";
 import { openSessionModal } from "../components/session-modal.js";
+import { openSetupModal } from "../components/setup-modal.js";
 import { copyFriendCode, EMPTY_TELEMETRY, escapeHtml, saveLastPeer, shortId, showToast, store } from "../state.js";
 
 const REFRESH_ICON = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
@@ -217,6 +218,32 @@ export function renderDashboard(root, { navigate, rerender }) {
         `
         : "";
 
+  const dep = store.depStatus;
+  const missingDeps = [];
+  if (dep && !dep.sunshineInstalled) missingDeps.push("Sunshine");
+  if (dep && !dep.moonlightInstalled) missingDeps.push("Moonlight");
+  const isWinClient = /Win/i.test(navigator.platform || navigator.userAgent || "");
+  if (dep && isWinClient && dep.gamepadSupported && !dep.gamepadInstalled) {
+    missingDeps.push("ViGEmBus");
+  }
+  const depsBanner =
+    missingDeps.length > 0
+      ? `
+        <section class="card conflict-banner" role="alert">
+          <div class="conflict-banner-body">
+            <div class="conflict-banner-title">Must install dependencies in Settings → Streaming Engines</div>
+            <p class="conflict-banner-desc">
+              Missing: <strong>${escapeHtml(missingDeps.join(", "))}</strong>. Photon needs these installed before hosting or connecting.
+            </p>
+          </div>
+          <div class="conflict-banner-actions" style="display: flex; gap: 8px;">
+            <button id="dash-open-engines-btn" class="btn btn-ghost btn-sm" type="button">Open Settings</button>
+            <button id="dash-install-deps-btn" class="btn btn-primary btn-sm" type="button">Install Now</button>
+          </div>
+        </section>
+      `
+      : "";
+
   const pendingBanner = store.pendingSession
     ? `
       <section class="card conflict-banner" role="alert">
@@ -252,7 +279,6 @@ export function renderDashboard(root, { navigate, rerender }) {
       `
       : "";
 
-  const dep = store.depStatus;
   const isLinuxDep =
     dep?.platformId && dep.platformId !== "windows" && dep.platformId !== "macos";
   const isNativeLinuxSunshine =
@@ -542,6 +568,7 @@ export function renderDashboard(root, { navigate, rerender }) {
       </div>
     </section>
 
+    ${depsBanner}
     ${quickQualityCard}
     ${pendingBanner}
     ${conflictBanner}
@@ -807,6 +834,26 @@ export function renderDashboard(root, { navigate, rerender }) {
     }
   });
 
+  root.querySelector("#dash-open-engines-btn")?.addEventListener("click", () => {
+    navigate("settings");
+    setTimeout(() => {
+      document.getElementById("streaming-engines-section")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 60);
+  });
+
+  root.querySelector("#dash-install-deps-btn")?.addEventListener("click", async () => {
+    try {
+      const status = store.depStatus || (await api.getDependencyStatus());
+      store.depStatus = status;
+      openSetupModal(status, (updated) => {
+        store.depStatus = updated;
+        rerender();
+      });
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  });
+
   root.querySelector("#review-pending-session-btn")?.addEventListener("click", () => {
     if (store.pendingSession) {
       openSessionModal(store.pendingSession, () => rerender());
@@ -914,6 +961,14 @@ export function renderDashboard(root, { navigate, rerender }) {
 
   const triggerSessionRequest = async (endpointId, btn, restoreLabel) => {
     if (!endpointId) return;
+    if (store.depStatus && !store.depStatus.moonlightInstalled) {
+      showToast("Must install Moonlight in Settings → Streaming Engines before connecting.", "error");
+      openSetupModal(store.depStatus, (updated) => {
+        store.depStatus = updated;
+        rerender();
+      });
+      return;
+    }
     if (btn) {
       btn.disabled = true;
       btn.textContent = "Waiting…";

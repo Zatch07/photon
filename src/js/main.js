@@ -11,6 +11,16 @@ import { copyFriendCode, EMPTY_TELEMETRY, saveLastPeer, shortId, showToast, stor
 const pageRoot = document.getElementById("page-root");
 const ROUTE_INDEX = { dashboard: 0, friends: 1, logs: 2, settings: 3 };
 
+function getMissingDepsList(dep) {
+  if (!dep) return [];
+  const missing = [];
+  if (!dep.sunshineInstalled) missing.push("Sunshine");
+  if (!dep.moonlightInstalled) missing.push("Moonlight");
+  const isWindows = /Win/i.test(navigator.platform || navigator.userAgent || "");
+  if (isWindows && dep.gamepadSupported && !dep.gamepadInstalled) missing.push("ViGEmBus");
+  return missing;
+}
+
 function updateTopbar() {
   const usernameEl = document.getElementById("topbar-username");
   const sidebarIdEl = document.getElementById("sidebar-endpoint-id");
@@ -28,6 +38,16 @@ function updateTopbar() {
   if (networkBadge && networkBadgeText) {
     networkBadgeText.textContent = store.networkReady ? "P2P Online" : "Connecting…";
     networkBadge.className = store.networkReady ? "badge badge-online" : "badge";
+  }
+
+  const depsPill = document.getElementById("deps-warning-pill");
+  if (depsPill) {
+    const missing = getMissingDepsList(store.depStatus);
+    depsPill.classList.toggle("hidden", missing.length === 0);
+    if (missing.length > 0) {
+      depsPill.title = `Must install dependencies in Settings → Streaming Engines (missing: ${missing.join(", ")})`;
+      depsPill.textContent = `Missing: ${missing.join(", ")}`;
+    }
   }
 
   modeToggle?.setAttribute("data-active", store.mode);
@@ -111,6 +131,13 @@ function bindWindowControls() {
 
 function bindGlobalControls() {
   bindWindowControls();
+
+  document.getElementById("deps-warning-pill")?.addEventListener("click", () => {
+    navigate("settings");
+    setTimeout(() => {
+      document.getElementById("streaming-engines-section")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 60);
+  });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -390,6 +417,7 @@ async function bootstrap() {
     ) {
       openSetupModal(depStatus, (updated) => {
         store.depStatus = updated;
+        updateTopbar();
         if (store.route === "dashboard" || store.route === "settings") {
           renderCurrentPage(false);
         }
