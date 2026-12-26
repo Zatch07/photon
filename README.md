@@ -12,7 +12,7 @@ No accounts, no port-forwarding, no Tailscale, no random PCs on your network.
 
 When people say "Sunshine and Moonlight just work," they're usually on the same home Wi-Fi, port-forwarding their router (most ISPs don't even give you a public IP), or running Tailscale / ZeroTier so both PCs act like they're in the same house. And almost all of them still had to manually install Sunshine, set Linux permissions, pick an encoder, fix Discord audio, and type a pairing PIN.
 
-Photon handles that for you: swap a friend code once, hit connect, and play. Between two cities in India (Barmer ↔ Jaipur), it runs around **26 ms with 0% packet loss** — sometimes better than Parsec.
+Photon handles that for you: swap a friend code once, hit connect, and play. Between two cities in India, it runs around **26 ms with 0% packet loss** — sometimes better than Parsec.
 
 ---
 
