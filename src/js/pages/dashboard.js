@@ -194,7 +194,27 @@ export function renderDashboard(root, { navigate, rerender }) {
           </div>
         </section>
       `
-      : "";
+      : !isHost && !hasAnySession
+        ? `
+          <section class="card quick-quality-card">
+            <div class="quick-quality-head">
+              <span class="quick-quality-title">Client Mouse Mode</span>
+              <span class="quick-quality-summary mono" id="quick-mouse-summary">${
+                (store.settings?.clientMouseMode || "desktop") === "game"
+                  ? "Relative mouse (FPS / 3D games)"
+                  : "Visible cursor (Desktop & VMs)"
+              }</span>
+            </div>
+            <div class="quick-quality-groups">
+              <div class="pill-group" data-group="mouse" aria-label="Client mouse mode">
+                <div class="pill-thumb" aria-hidden="true"></div>
+                <button type="button" class="pill-btn q-mouse-btn ${(store.settings?.clientMouseMode || "desktop") === "desktop" ? "active" : ""}" data-mouse="desktop">Desktop Mode</button>
+                <button type="button" class="pill-btn q-mouse-btn ${store.settings?.clientMouseMode === "game" ? "active" : ""}" data-mouse="game">Game Mode</button>
+              </div>
+            </div>
+          </section>
+        `
+        : "";
 
   const conflictBanner =
     !session && store.portConflict
@@ -541,6 +561,38 @@ export function renderDashboard(root, { navigate, rerender }) {
   root.querySelectorAll(".q-bps-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       saveQuickStreaming({ bitrateKbps: Number(btn.getAttribute("data-bps")) }, btn);
+    });
+  });
+
+  root.querySelectorAll(".q-mouse-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const nextMode = btn.getAttribute("data-mouse") || "desktop";
+      const group = btn.closest(".pill-group");
+      const prevActive = group?.querySelector(".pill-btn.active");
+      if (group && prevActive !== btn) {
+        prevActive?.classList.remove("active");
+        btn.classList.add("active");
+        positionPillThumb(group, false);
+      }
+      const summary = root.querySelector("#quick-mouse-summary");
+      if (summary) {
+        summary.textContent =
+          nextMode === "game" ? "Relative mouse (FPS / 3D games)" : "Visible cursor (Desktop & VMs)";
+      }
+      const prevSettings = store.settings;
+      const next = { ...store.settings, clientMouseMode: nextMode };
+      store.settings = next;
+      try {
+        store.settings = await api.updateSettings(next);
+      } catch (err) {
+        store.settings = prevSettings;
+        if (group && prevActive && prevActive !== btn) {
+          btn.classList.remove("active");
+          prevActive.classList.add("active");
+          positionPillThumb(group, false);
+        }
+        showToast(String(err), "error");
+      }
     });
   });
 

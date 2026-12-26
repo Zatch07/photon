@@ -82,6 +82,8 @@ pub fn check_dependencies() -> DependencyStatus {
         need_gamepad,
     );
     let sunshine_kms_ready = check_sunshine_kms_cap(sunshine.as_deref());
+    let (recommended_linux_capture, recommended_linux_capture_reason) =
+        detect_recommended_linux_capture(sunshine.as_deref());
     let auto_install_supported = !install_command.is_empty();
 
     DependencyStatus {
@@ -94,11 +96,126 @@ pub fn check_dependencies() -> DependencyStatus {
         gamepad_label,
         gamepad_detail,
         sunshine_kms_ready,
+        recommended_linux_capture,
+        recommended_linux_capture_reason,
         platform_id,
         platform_label,
         install_command,
         auto_install_supported,
     }
+}
+
+/// Automatically selects the most reliable Linux Sunshine capture backend based on
+/// virtual GPU detection (VMware/VirtualBox/QEMU), `cap_sys_admin` availability, and
+/// active desktop/compositor (`Hyprland`, `KDE`, `GNOME`, `X11`).
+pub fn detect_recommended_linux_capture(
+    sunshine_path: Option<&Path>,
+) -> (Option<String>, Option<String>) {
+    #[cfg(target_os = "linux")]
+    {
+        let kms_ready = check_sunshine_kms_cap(sunshine_path);
+        let is_vm = is_linux_virtual_gpu();
+        let session_type = std::env::var("XDG_SESSION_TYPE")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let is_wayland = session_type == "wayland" || std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let is_hyprland =
+            std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() || desktop.contains("hyprland");
+        let is_kde = desktop.contains("kde") || desktop.contains("plasma");
+
+        if is_vm {
+            if is_wayland {
+                return (
+                    Some("portal".to_owned()),
+                    Some("VM virtual GPU + Wayland detected".to_owned()),
+                );
+            }
+            return (
+                Some("x11".to_owned()),
+                Some("VM virtual GPU + X11 detected".to_owned()),
+            );
+        }
+
+        if kms_ready {
+            return (
+                Some("kms".to_owned()),
+                Some("Real GPU with CAP_SYS_ADMIN (works across Hyprland/KDE/GNOME/X11)".to_owned()),
+            );
+        }
+
+        if is_kde && is_wayland {
+            return (
+                Some("portal".to_owned()),
+                Some("KDE Wayland (grant KMS permission for lowest latency)".to_owned()),
+            );
+        }
+
+        if is_hyprland {
+            return (
+                Some("portal".to_owned()),
+                Some("Hyprland without CAP_SYS_ADMIN (grant KMS permission to switch to kms)".to_owned()),
+            );
+        }
+
+        if is_wayland {
+            return (
+                Some("portal".to_owned()),
+                Some("Wayland without CAP_SYS_ADMIN (grant KMS permission for kms)".to_owned()),
+            );
+        }
+
+        if session_type == "x11" {
+            return (
+                Some("x11".to_owned()),
+                Some("X11 session detected".to_owned()),
+            );
+        }
+
+        (
+            Some("auto".to_owned()),
+            Some("Using Sunshine default auto-detection".to_owned()),
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = sunshine_path;
+        (None, None)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_virtual_gpu() -> bool {
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let vendor_path = entry.path().join("device").join("vendor");
+            if let Ok(raw) = std::fs::read_to_string(vendor_path) {
+                let v = raw.trim().to_ascii_lowercase();
+                // VMware (0x15ad), VirtIO (0x1af4), Bochs/QEMU (0x1234), VirtualBox (0x80ee).
+                if matches!(v.as_str(), "0x15ad" | "0x1af4" | "0x1234" | "0x80ee") {
+                    return true;
+                }
+            }
+        }
+    }
+    for dmi in [
+        "/sys/class/dmi/id/sys_vendor",
+        "/sys/class/dmi/id/product_name",
+    ] {
+        if let Ok(raw) = std::fs::read_to_string(dmi) {
+            let lower = raw.to_ascii_lowercase();
+            if ["vmware", "virtualbox", "qemu", "kvm", "bochs", "hyper-v"]
+                .iter()
+                .any(|sig| lower.contains(sig))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Checks whether the installed Linux `sunshine` binary has `cap_sys_admin`

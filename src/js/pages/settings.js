@@ -148,17 +148,26 @@ export function renderSettings(root, { rerender, updateTopbar }) {
               <option value="ds4" ${s.gamepadMode === "ds4" ? "selected" : ""}>DualShock 4 / DS4 (up to 16 players)</option>
             </select>
           </div>
+          <div class="field">
+            <label for="setting-mouse-mode">Client Mouse Mode</label>
+            <select id="setting-mouse-mode" class="select">
+              <option value="desktop" ${(s.clientMouseMode || "desktop") === "desktop" ? "selected" : ""}>Desktop Mode (visible cursor — VMs &amp; desktop)</option>
+              <option value="game" ${s.clientMouseMode === "game" ? "selected" : ""}>Game Mode (relative mouse — FPS / 3D games)</option>
+            </select>
+          </div>
           ${
             isLinux
               ? `<div class="field">
                    <label for="setting-linux-capture">Linux Capture Backend</label>
                    <select id="setting-linux-capture" class="select">
-                     <option value="kms" ${(s.linuxCapture || "kms") === "kms" ? "selected" : ""}>KMS (recommended — Hyprland, KDE, GNOME, X11)</option>
-                     <option value="auto" ${s.linuxCapture === "auto" ? "selected" : ""}>Auto (Sunshine default)</option>
+                     <option value="smart" ${(s.linuxCapture || "smart") === "smart" ? "selected" : ""}>Smart Auto (recommended)</option>
+                     <option value="kms" ${s.linuxCapture === "kms" ? "selected" : ""}>KMS (real GPU — Hyprland/KDE/GNOME/X11)</option>
+                     <option value="portal" ${s.linuxCapture === "portal" ? "selected" : ""}>XDG Desktop Portal (best for VMs/Wayland)</option>
+                     <option value="kwin" ${s.linuxCapture === "kwin" ? "selected" : ""}>KWin (KDE Plasma)</option>
                      <option value="wlr" ${s.linuxCapture === "wlr" ? "selected" : ""}>Wayland / wlroots (wlr)</option>
-                     <option value="portal" ${s.linuxCapture === "portal" ? "selected" : ""}>XDG Desktop Portal</option>
                      <option value="x11" ${s.linuxCapture === "x11" ? "selected" : ""}>X11</option>
                      <option value="nvfbc" ${s.linuxCapture === "nvfbc" ? "selected" : ""}>NvFBC (NVIDIA)</option>
+                     <option value="auto" ${s.linuxCapture === "auto" ? "selected" : ""}>Auto (Sunshine default)</option>
                    </select>
                  </div>`
               : ""
@@ -167,7 +176,15 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         ${
           isLinux
             ? `<div class="form-row" style="margin-top: 10px; align-items: center; justify-content: space-between; gap: 10px;">
-                 <span class="list-item-sub">KMS reads directly from the GPU/kernel (fixes black screens on Hyprland/CachyOS/Arch). Requires <code>cap_sys_admin</code> on <code>sunshine</code>.</span>
+                 <span class="list-item-sub">${
+                   store.depStatus?.recommendedLinuxCapture
+                     ? `Auto-picked: <code>${escapeHtml(store.depStatus.recommendedLinuxCapture)}</code>${
+                         store.depStatus.recommendedLinuxCaptureReason
+                           ? ` — ${escapeHtml(store.depStatus.recommendedLinuxCaptureReason)}`
+                           : ""
+                       }`
+                     : `Smart Auto picks <code>kms</code> on real GPUs with <code>cap_sys_admin</code>, or <code>portal</code>/<code>x11</code> inside VMs and Wayland.`
+                 }</span>
                  <button id="grant-kms-btn" class="btn btn-secondary btn-sm" type="button">Grant KMS Permission</button>
                </div>`
             : ""
@@ -315,8 +332,10 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     const rawMax = root.querySelector("#setting-max-sessions")?.value || "";
     const maxHostSessions = rawMax ? Number(rawMax) : null;
     const gamepadMode = root.querySelector("#setting-gamepad-mode")?.value || "auto";
+    const clientMouseMode =
+      root.querySelector("#setting-mouse-mode")?.value || store.settings.clientMouseMode || "desktop";
     const linuxCapture =
-      root.querySelector("#setting-linux-capture")?.value || store.settings.linuxCapture || "kms";
+      root.querySelector("#setting-linux-capture")?.value || store.settings.linuxCapture || "smart";
 
     try {
       const updated = await api.updateSettings({
@@ -332,6 +351,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         maxHostSessions,
         gamepadMode,
         linuxCapture,
+        clientMouseMode,
       });
       store.settings = updated;
       store.identity.username = updated.username;

@@ -18,8 +18,17 @@ pub fn pair_args(pin: &str) -> Vec<String> {
     ]
 }
 
-/// Builds arguments for `moonlight stream 127.0.0.1 "<app>" --resolution WxH --fps F --bitrate K --packet-size 1024`.
-pub fn stream_args(app_name: &str, streaming: &StreamingSettings) -> Vec<String> {
+/// Builds arguments for `moonlight stream 127.0.0.1 "<app>" --resolution WxH --fps F --bitrate K --packet-size 1024 --multi-controller <--absolute-mouse|--no-absolute-mouse>`.
+pub fn stream_args(
+    app_name: &str,
+    streaming: &StreamingSettings,
+    client_mouse_mode: &str,
+) -> Vec<String> {
+    let mouse_flag = if client_mouse_mode.eq_ignore_ascii_case("game") {
+        "--no-absolute-mouse"
+    } else {
+        "--absolute-mouse"
+    };
     vec![
         "stream".to_owned(),
         TUNNEL_HOST.to_owned(),
@@ -35,5 +44,7 @@ pub fn stream_args(app_name: &str, streaming: &StreamingSettings) -> Vec<String>
         streaming.bitrate_kbps.to_string(),
         "--packet-size".to_owned(),
         QUIC_SAFE_PACKET_SIZE.to_string(),
+        "--multi-controller".to_owned(),
+        mouse_flag.to_owned(),
     ]
 }

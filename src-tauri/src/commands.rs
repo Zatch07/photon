@@ -486,6 +486,7 @@ pub async fn send_session_request(
                     &app,
                     &endpoint_id,
                     &settings.streaming,
+                    &settings.client_mouse_mode,
                     pairing_pin.as_deref(),
                 )
                 .await

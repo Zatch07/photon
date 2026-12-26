@@ -131,9 +131,16 @@ impl SidecarManager {
             .map_err(|e| AppError::Internal(format!("Failed to resolve app data dir: {e}")))?
             .join("sunshine");
 
+        let resolved_smart: Option<String>;
         let effective_capture: Option<&str> = if cfg!(target_os = "linux") {
             let requested = linux_capture.trim();
-            if requested.eq_ignore_ascii_case("kms") {
+            if requested.eq_ignore_ascii_case("smart") || requested.is_empty() {
+                let bin = deps::find_sunshine();
+                let (picked, reason) = deps::detect_recommended_linux_capture(bin.as_deref());
+                tracing::info!(capture = ?picked, reason = ?reason, "Smart-selected Linux capture backend");
+                resolved_smart = picked.filter(|p| p != "auto");
+                resolved_smart.as_deref()
+            } else if requested.eq_ignore_ascii_case("kms") {
                 let bin = deps::find_sunshine();
                 if deps::check_sunshine_kms_cap(bin.as_deref()) {
                     Some("kms")
@@ -143,7 +150,7 @@ impl SidecarManager {
                     let _ = app.emit("photon://sidecar-warning", msg);
                     None
                 }
-            } else if requested.eq_ignore_ascii_case("auto") || requested.is_empty() {
+            } else if requested.eq_ignore_ascii_case("auto") {
                 None
             } else {
                 Some(requested)
@@ -303,12 +310,13 @@ impl SidecarManager {
         app: &AppHandle,
         peer_endpoint_id: &str,
         streaming: &StreamingSettings,
+        client_mouse_mode: &str,
         pairing_pin: Option<&str>,
     ) -> AppResult<()> {
         self.stop_moonlight();
 
         let profile_dir = prepare_moonlight_profile(app, peer_endpoint_id)?;
-        let stream_args = moonlight::stream_args(moonlight::DEFAULT_APP_NAME, streaming);
+        let stream_args = moonlight::stream_args(moonlight::DEFAULT_APP_NAME, streaming, client_mouse_mode);
 
         let proc = if let Some(system_bin) = deps::find_moonlight() {
             tracing::info!(

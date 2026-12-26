@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS settings (
     default_mode       TEXT NOT NULL DEFAULT 'client',
     max_host_sessions  INTEGER,
     gamepad_mode       TEXT NOT NULL DEFAULT 'auto',
-    linux_capture      TEXT NOT NULL DEFAULT 'kms',
+    linux_capture      TEXT NOT NULL DEFAULT 'smart',
+    client_mouse_mode  TEXT NOT NULL DEFAULT 'desktop',
     updated_at         TEXT NOT NULL
 );
 
@@ -140,7 +141,13 @@ impl Storage {
         }
         if !set_cols.iter().any(|name| name == "linux_capture") {
             conn.execute(
-                "ALTER TABLE settings ADD COLUMN linux_capture TEXT NOT NULL DEFAULT 'kms'",
+                "ALTER TABLE settings ADD COLUMN linux_capture TEXT NOT NULL DEFAULT 'smart'",
+                [],
+            )?;
+        }
+        if !set_cols.iter().any(|name| name == "client_mouse_mode") {
+            conn.execute(
+                "ALTER TABLE settings ADD COLUMN client_mouse_mode TEXT NOT NULL DEFAULT 'desktop'",
                 [],
             )?;
         }
@@ -226,7 +233,7 @@ impl Storage {
     /// Returns full persisted application settings.
     pub fn get_settings(&self) -> AppResult<AppSettings> {
         let conn = self.lock_conn()?;
-        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture): (
+        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture, client_mouse_mode): (
             String,
             Option<String>,
             u32,
@@ -237,8 +244,9 @@ impl Storage {
             Option<u32>,
             String,
             String,
+            String,
         ) = conn.query_row(
-            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture
+            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode
              FROM settings WHERE id = 1",
             [],
             |r| {
@@ -253,6 +261,7 @@ impl Storage {
                     r.get(7)?,
                     r.get(8)?,
                     r.get(9)?,
+                    r.get(10)?,
                 ))
             },
         )?;
@@ -276,6 +285,7 @@ impl Storage {
             max_host_sessions: max_sessions.filter(|&n| n > 0).map(|n| n.clamp(1, 64)),
             gamepad_mode: normalize_gamepad_mode(&gamepad_mode),
             linux_capture: normalize_linux_capture(&linux_capture),
+            client_mouse_mode: normalize_client_mouse_mode(&client_mouse_mode),
         })
     }
 
@@ -314,6 +324,7 @@ impl Storage {
         let max_host_sessions = next.max_host_sessions.filter(|&n| n > 0).map(|n| n.clamp(1, 64));
         let gamepad_mode = normalize_gamepad_mode(&next.gamepad_mode);
         let linux_capture = normalize_linux_capture(&next.linux_capture);
+        let client_mouse_mode = normalize_client_mouse_mode(&next.client_mouse_mode);
         let now = Utc::now().to_rfc3339();
 
         let mut conn = self.lock_conn()?;
@@ -330,9 +341,10 @@ impl Storage {
                  max_host_sessions = ?8,
                  gamepad_mode = ?9,
                  linux_capture = ?10,
-                 updated_at = ?11
+                 client_mouse_mode = ?11,
+                 updated_at = ?12
              WHERE id = 1",
-            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, now],
+            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, now],
         )?;
 
         tx.execute("DELETE FROM excluded_audio_apps", [])?;
@@ -859,12 +871,21 @@ fn normalize_gamepad_mode(raw: &str) -> String {
 
 fn normalize_linux_capture(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "kms" => "kms".to_owned(),
         "auto" => "auto".to_owned(),
         "wlr" => "wlr".to_owned(),
+        "kwin" => "kwin".to_owned(),
         "x11" => "x11".to_owned(),
         "portal" => "portal".to_owned(),
         "nvfbc" => "nvfbc".to_owned(),
-        _ => "kms".to_owned(),
+        _ => "smart".to_owned(),
+    }
+}
+
+fn normalize_client_mouse_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "game" => "game".to_owned(),
+        _ => "desktop".to_owned(),
     }
 }
 

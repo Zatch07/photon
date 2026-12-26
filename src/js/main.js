@@ -343,6 +343,7 @@ async function bootstrap() {
   // Prompt user to install missing Sunshine/Moonlight (or Windows ViGEmBus) once on startup.
   try {
     const depStatus = await api.getDependencyStatus();
+    store.depStatus = depStatus;
     const isWindows = /Win/i.test(navigator.platform || navigator.userAgent || "");
     const needWinGamepad = isWindows && depStatus.gamepadSupported && !depStatus.gamepadInstalled;
     if (!depStatus.sunshineInstalled || !depStatus.moonlightInstalled || needWinGamepad) {

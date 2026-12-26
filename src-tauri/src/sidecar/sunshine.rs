@@ -91,7 +91,7 @@ pub fn render_sunshine_config(
     if let Some(cap) = linux_capture
         .map(str::trim)
         .map(str::to_ascii_lowercase)
-        .filter(|c| matches!(c.as_str(), "kms" | "wlr" | "x11" | "portal" | "nvfbc"))
+        .filter(|c| matches!(c.as_str(), "kms" | "wlr" | "kwin" | "x11" | "portal" | "nvfbc"))
     {
         lines.push(format!("capture = {cap}"));
     }
