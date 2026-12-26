@@ -658,7 +658,7 @@ pub async fn respond_session_request(
             let guard = state.active_sessions.read().await;
             match guard.values().next() {
                 Some(first) => (true, first.permissions),
-                None => (false, permissions),
+                None => (state.sidecars.is_sunshine_running(), permissions),
             }
         };
 

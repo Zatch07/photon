@@ -152,7 +152,9 @@ pub async fn download_and_install(
         .map_err(|e| AppError::Internal(format!("Failed saving installer to temp dir: {e}")))?;
 
     tracing::info!(path = %dest.display(), bytes = bytes.len(), "Downloaded Photon update");
-    launch_downloaded_installer(&dest, &safe_name)
+    tokio::task::spawn_blocking(move || launch_downloaded_installer(&dest, &safe_name))
+        .await
+        .map_err(|e| AppError::Internal(format!("Updater task failed: {e}")))?
 }
 
 fn launch_downloaded_installer(path: &PathBuf, name: &str) -> AppResult<UpdateInstallResult> {
@@ -201,12 +203,30 @@ fn launch_downloaded_installer(path: &PathBuf, name: &str) -> AppResult<UpdateIn
     #[cfg(target_os = "linux")]
     {
         let path_str = path.to_string_lossy().replace('\'', "'\\''");
-        let cmd = if lower.ends_with(".pkg.tar.zst") {
-            format!("sudo pacman -U '{path_str}'")
+        let (bin_args, sudo_cmd): (Vec<String>, String) = if lower.ends_with(".pkg.tar.zst") {
+            (
+                vec![
+                    "pacman".to_owned(),
+                    "-U".to_owned(),
+                    "--noconfirm".to_owned(),
+                    path.to_string_lossy().into_owned(),
+                ],
+                format!("sudo pacman -U --noconfirm '{path_str}'"),
+            )
         } else if lower.ends_with(".deb") {
-            format!("sudo apt install -y '{path_str}' || sudo dpkg -i '{path_str}'")
+            (
+                vec![
+                    "apt".to_owned(),
+                    "install".to_owned(),
+                    "-y".to_owned(),
+                    path.to_string_lossy().into_owned(),
+                ],
+                format!("sudo apt install -y '{path_str}' || sudo dpkg -i '{path_str}'"),
+            )
         } else if lower.ends_with(".appimage") {
-            let _ = std::process::Command::new("chmod").args(["+x", &path.to_string_lossy()]).status();
+            let _ = std::process::Command::new("chmod")
+                .args(["+x", &path.to_string_lossy()])
+                .status();
             let _ = std::process::Command::new(path).spawn();
             return Ok(UpdateInstallResult {
                 message: format!("Updated AppImage launched from {}.", path.display()),
@@ -219,18 +239,55 @@ fn launch_downloaded_installer(path: &PathBuf, name: &str) -> AppResult<UpdateIn
             });
         };
 
+        // Prefer native GUI polkit prompt (pkexec) — works across Hyprland/KDE/GNOME/Ubuntu
+        // without needing to detect a terminal emulator, and relaunches Photon automatically.
+        let pkexec_available = std::process::Command::new("which")
+            .arg("pkexec")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if pkexec_available {
+            let status = std::process::Command::new("pkexec")
+                .args(&bin_args)
+                .status();
+            match status {
+                Ok(s) if s.success() => {
+                    let relaunch = std::env::current_exe().ok();
+                    if let Some(exe) = relaunch {
+                        let _ = std::process::Command::new(exe).spawn();
+                    }
+                    return Ok(UpdateInstallResult {
+                        message: "Update installed! Relaunching Photon…".into(),
+                        should_exit: true,
+                    });
+                }
+                Ok(s) => {
+                    return Err(AppError::Internal(format!(
+                        "Update cancelled or failed (exit code {:?}). Installer saved at {}",
+                        s.code(),
+                        path.display()
+                    )));
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "pkexec failed; falling back to terminal updater");
+                }
+            }
+        }
+
         let shell_cmd = format!(
-            "echo 'Installing Photon update...'; {cmd}; echo ''; echo 'Done! Press Enter to close.'; read -r _"
+            "echo 'Installing Photon update...'; {sudo_cmd} && (nohup photon >/dev/null 2>&1 &); echo ''; echo 'Done! Press Enter to close.'; read -r _"
         );
         if deps::launch_shell_in_terminal(&shell_cmd) {
             return Ok(UpdateInstallResult {
-                message: "Update installer opened in terminal. Approve sudo to finish updating."
+                message: "Update installer opened in terminal. Enter your sudo password to finish updating."
                     .into(),
                 should_exit: false,
             });
         }
         Ok(UpdateInstallResult {
-            message: format!("Downloaded update to {}. Run manually: {cmd}", path.display()),
+            message: format!("Downloaded update to {}. Run manually: {sudo_cmd}", path.display()),
             should_exit: false,
         })
     }

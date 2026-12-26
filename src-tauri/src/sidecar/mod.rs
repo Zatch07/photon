@@ -203,7 +203,18 @@ impl SidecarManager {
             )?;
             creds
         } else {
+            let had_own_sunshine = self.is_sunshine_running();
             self.stop_sunshine();
+
+            // Wait briefly after stopping our own Sunshine so Windows releases port 47989 cleanly.
+            if had_own_sunshine {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                while crate::net::tunnel::is_local_port_in_use(47989).await
+                    && tokio::time::Instant::now() < deadline
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
 
             // Fail immediately if a standalone Sunshine instance already owns port 47989.
             if crate::net::tunnel::is_local_port_in_use(47989).await {

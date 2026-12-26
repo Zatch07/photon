@@ -628,6 +628,30 @@ pub fn launch_shell_in_terminal(shell_cmd: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 fn spawn_linux_terminal(shell_cmd: &str) -> bool {
+    // Respect $TERMINAL first (commonly configured on Hyprland / CachyOS / Arch).
+    if let Ok(env_term) = std::env::var("TERMINAL") {
+        let term = env_term.trim();
+        if !term.is_empty() && locate_binary(&[term], &[]).is_some() {
+            let mut cmd = std::process::Command::new(term);
+            let lower = term.to_ascii_lowercase();
+            if lower.contains("wezterm") {
+                cmd.args(["start", "--", "sh", "-c"]);
+            } else if lower.contains("gnome-terminal") {
+                cmd.args(["--", "sh", "-c"]);
+            } else if lower.contains("xfce4-terminal") {
+                cmd.arg("-e");
+            } else if lower.contains("kitty") || lower.contains("foot") {
+                cmd.args(["sh", "-c"]);
+            } else {
+                cmd.args(["-e", "sh", "-c"]);
+            }
+            cmd.arg(shell_cmd);
+            if cmd.spawn().is_ok() {
+                return true;
+            }
+        }
+    }
+
     let candidates: &[(&str, &[&str])] = &[
         ("konsole", &["-e", "sh", "-c"]),
         ("kitty", &["sh", "-c"]),

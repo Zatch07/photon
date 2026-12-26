@@ -342,7 +342,7 @@ impl ControlHandler {
                             &settings.linux_capture,
                             &settings.host_encoder,
                             display_username.clone(),
-                            existing_count > 0,
+                            existing_count > 0 || self.sidecars.is_sunshine_running(),
                         )
                         .await
                     {
