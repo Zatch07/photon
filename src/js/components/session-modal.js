@@ -110,6 +110,9 @@ export function openSessionModal(prompt, onClose) {
     } catch (err) {
       showToast(String(err), "error");
     } finally {
+      if (store.pendingSession?.sessionId === prompt.sessionId) {
+        store.pendingSession = null;
+      }
       close();
     }
   });
@@ -139,6 +142,9 @@ export function openSessionModal(prompt, onClose) {
     } catch (err) {
       showToast(String(err), "error");
     } finally {
+      if (store.pendingSession?.sessionId === prompt.sessionId) {
+        store.pendingSession = null;
+      }
       close();
     }
   });

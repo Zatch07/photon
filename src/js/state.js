@@ -57,6 +57,7 @@ export const store = {
   depStatus: null,
   activeSession: null,
   activeSessions: [],
+  pendingSession: null,
   remoteInput: { mouse: false, keyboard: false, gamepad: false, gamepadConnected: false },
   remoteInputs: {},
   telemetry: { ...EMPTY_TELEMETRY },

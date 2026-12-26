@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import { inputCheckMarkup, mountInputCheck } from "../components/input-check.js";
+import { openSessionModal } from "../components/session-modal.js";
 import { copyFriendCode, EMPTY_TELEMETRY, escapeHtml, saveLastPeer, shortId, showToast, store } from "../state.js";
 
 const REFRESH_ICON = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
@@ -215,6 +216,24 @@ export function renderDashboard(root, { navigate, rerender }) {
           </section>
         `
         : "";
+
+  const pendingBanner = store.pendingSession
+    ? `
+      <section class="card conflict-banner" role="alert">
+        <div class="conflict-banner-body">
+          <div class="conflict-banner-title">Incoming Session Request</div>
+          <p class="conflict-banner-desc">
+            <strong>${escapeHtml(store.pendingSession.peerUsername)}</strong> wants to connect to this PC.
+          </p>
+        </div>
+        <div class="conflict-banner-actions" style="display: flex; gap: 8px;">
+          <button id="review-pending-session-btn" class="btn btn-primary btn-sm" type="button">
+            Review &amp; Accept
+          </button>
+        </div>
+      </section>
+    `
+    : "";
 
   const conflictBanner =
     !session && store.portConflict
@@ -524,6 +543,7 @@ export function renderDashboard(root, { navigate, rerender }) {
     </section>
 
     ${quickQualityCard}
+    ${pendingBanner}
     ${conflictBanner}
     ${kmsBanner}
     ${inputCheckMarkup({ mode: store.mode, session, sessions, maxHostSessions })}
@@ -784,6 +804,12 @@ export function renderDashboard(root, { navigate, rerender }) {
     } catch (err) {
       showToast(String(err), "error");
       btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#review-pending-session-btn")?.addEventListener("click", () => {
+    if (store.pendingSession) {
+      openSessionModal(store.pendingSession, () => rerender());
     }
   });
 

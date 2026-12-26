@@ -215,7 +215,24 @@ async function subscribeBackendEvents() {
   });
 
   await listenEvent("photon://session-request", (prompt) => {
-    openSessionModal(prompt);
+    store.pendingSession = prompt;
+    openSessionModal(prompt, () => {
+      if (store.pendingSession?.sessionId === prompt.sessionId) {
+        renderCurrentPage(false);
+      }
+    });
+    if (store.route === "dashboard") {
+      renderCurrentPage(false);
+    }
+  });
+
+  await listenEvent("photon://session-request-cleared", (sessionId) => {
+    if (store.pendingSession?.sessionId === sessionId) {
+      store.pendingSession = null;
+      if (store.route === "dashboard") {
+        renderCurrentPage(false);
+      }
+    }
   });
 
   const syncSessions = (list) => {

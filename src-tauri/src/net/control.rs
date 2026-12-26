@@ -383,6 +383,7 @@ impl ControlHandler {
                         permissions_locked,
                     };
 
+                    crate::tray::show_main_window(&self.app);
                     let _ = self.app.emit(EVENT_SESSION_REQUEST, &prompt);
                     notify_user(
                         &self.app,
@@ -396,6 +397,7 @@ impl ControlHandler {
                         Ok(Ok(reply)) => reply,
                         _ => {
                             self.pending_sessions.remove(&session_id);
+                            let _ = self.app.emit("photon://session-request-cleared", &session_id);
                             SessionResponse::Declined {
                                 session_id: session_id.clone(),
                                 reason: Some("Session request timed out.".into()),
