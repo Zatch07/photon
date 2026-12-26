@@ -14,6 +14,7 @@ pub mod updater;
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
@@ -72,6 +73,14 @@ pub fn run() {
 
             if let Err(err) = tray::setup_tray(app.handle()) {
                 tracing::warn!(%err, "System tray could not be initialized");
+            }
+
+            let notif_handle = app.handle().clone();
+            if let Err(err) = app.notification().on_action(move |_action| {
+                tray::show_main_window(&notif_handle);
+                let _ = notif_handle.emit("photon://focus-pending-session", ());
+            }) {
+                tracing::debug!(%err, "Notification click handler could not be registered");
             }
 
             // Spawn the iroh Endpoint & Router asynchronously so the window opens immediately.

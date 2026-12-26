@@ -383,14 +383,13 @@ impl ControlHandler {
                         permissions_locked,
                     };
 
-                    crate::tray::show_main_window(&self.app);
                     let _ = self.app.emit(EVENT_SESSION_REQUEST, &prompt);
                     notify_user(
                         &self.app,
                         &self.storage,
                         "Photon — Incoming Session Request",
-                        &format!("{display_username} wants to connect. Review input permissions in Photon."),
-                        false,
+                        &format!("{display_username} wants to connect. Click to review and approve."),
+                        true,
                     );
 
                     match tokio::time::timeout(SESSION_APPROVAL_TIMEOUT, rx).await {

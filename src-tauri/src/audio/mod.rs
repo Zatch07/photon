@@ -66,7 +66,14 @@ pub fn list_running_streams(excluded_apps: &[String]) -> Vec<AudioAppStream> {
 pub fn apply_capture_exclusions(excluded_apps: &[String]) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
-        windows_audio::mute_matching_sessions(excluded_apps);
+        // Do NOT mute apps via Windows WASAPI ISimpleAudioVolume — that silences Discord/voice chat
+        // for the Host too instead of only excluding it from the stream.
+        if !excluded_apps.is_empty() {
+            tracing::info!(
+                excluded = ?excluded_apps,
+                "Skipping local Windows mute so voice chat stays audible to Host (use a virtual audio cable / separate output device for stream-only exclusion)"
+            );
+        }
         None
     }
 
@@ -113,9 +120,8 @@ pub fn restore_capture_exclusions() {
 pub fn sync_app_exclusion_live(app_name: &str, excluded: bool) {
     #[cfg(target_os = "windows")]
     {
-        if excluded {
-            windows_audio::mute_matching_sessions(&[app_name.to_owned()]);
-        } else {
+        // Keep local Windows audio unmuted; always ensure any legacy mute is cleared if unchecked.
+        if !excluded {
             windows_audio::unmute_matching_app(app_name);
         }
     }

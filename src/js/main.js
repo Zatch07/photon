@@ -235,6 +235,15 @@ async function subscribeBackendEvents() {
     }
   });
 
+  await listenEvent("photon://focus-pending-session", () => {
+    if (store.pendingSession) {
+      navigate("dashboard");
+      openSessionModal(store.pendingSession, () => {
+        renderCurrentPage(false);
+      });
+    }
+  });
+
   const syncSessions = (list) => {
     const arr = Array.isArray(list) ? list : [];
     const prevIds = new Set(store.activeSessions.map((s) => s.peerEndpointId));

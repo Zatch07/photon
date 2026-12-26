@@ -21,6 +21,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
   const s = store.settings;
   const currentRes = `${s.streaming.resolution.width}x${s.streaming.resolution.height}`;
   const excludedSet = new Set(s.excludedAudioApps || []);
+  const excludedLower = new Set((s.excludedAudioApps || []).map((n) => n.toLowerCase()));
 
   const ua = navigator.platform || navigator.userAgent || "";
   const isWindows = /Win/i.test(ua);
@@ -37,16 +38,21 @@ export function renderSettings(root, { rerender, updateTopbar }) {
           : isMac
             ? "Running macOS app"
             : "PipeWire audio stream"),
-      excluded: excludedSet.has(app.name),
+      excluded: Boolean(app.excluded) || excludedLower.has(app.name.toLowerCase()),
     });
   }
   for (const name of excludedSet) {
-    if (!combinedApps.has(name)) {
+    const alreadyShown = Array.from(combinedApps.keys()).some(
+      (k) => k.toLowerCase() === name.toLowerCase()
+    );
+    if (!alreadyShown) {
       combinedApps.set(name, { name, meta: "Saved exclusion rule", excluded: true });
     }
   }
   const appRows = Array.from(combinedApps.values());
-  const availableToPick = (store.audioApps || []).filter((a) => !excludedSet.has(a.name));
+  const availableToPick = (store.audioApps || []).filter(
+    (a) => !a.excluded && !excludedLower.has(a.name.toLowerCase())
+  );
 
   root.innerHTML = `
     <div class="page-header">
@@ -287,11 +293,15 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       </div>
 
       <div class="audio-tip-box">
-        <strong>Tip (Prevent Echo &amp; Missing Voice Audio):</strong>
-        In Discord, Vesktop, TeamSpeak, or other voice/streaming apps, set the app's
-        <strong>Output Device</strong> directly to your actual headphones/speakers (instead of
-        <code>Default</code>). That way, when Sunshine switches the system default output sink
-        while hosting, you still hear your friends clearly and they never hear themselves echoed back.
+        ${
+          isWindows
+            ? `<strong>Windows note (stream-only audio):</strong> Photon no longer mutes apps locally on Windows (since Windows mute would silence Discord for you too). For true stream-only exclusion on Windows, route Discord/voice chat to your headphones directly and use a virtual audio device (like VB-Cable, SteelSeries Sonar, or VoiceMeeter) for game audio.`
+            : `<strong>Tip (Prevent Echo &amp; Missing Voice Audio):</strong>
+               In Discord, Vesktop, TeamSpeak, or other voice/streaming apps, set the app's
+               <strong>Output Device</strong> directly to your actual headphones/speakers (instead of
+               <code>Default</code>). That way, when Sunshine switches the system default output sink
+               while hosting, you still hear your friends clearly and they never hear themselves echoed back.`
+        }
       </div>
 
       <div class="form-row" style="margin-bottom: 10px;">

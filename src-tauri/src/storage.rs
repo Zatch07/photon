@@ -858,7 +858,7 @@ impl Storage {
             )?;
         } else {
             conn.execute(
-                "DELETE FROM excluded_audio_apps WHERE app_name = ?1",
+                "DELETE FROM excluded_audio_apps WHERE LOWER(app_name) = LOWER(?1)",
                 params![trimmed],
             )?;
         }

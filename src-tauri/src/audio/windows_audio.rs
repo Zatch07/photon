@@ -110,6 +110,7 @@ pub fn list_sessions(excluded_apps: &[String]) -> Vec<AudioAppStream> {
 
 /// Mutes active Windows audio sessions matching `excluded_apps`.
 /// Only records PIDs that were previously unmuted so restoration never overrides user mutes.
+#[allow(dead_code)]
 pub fn mute_matching_sessions(excluded_apps: &[String]) {
     if excluded_apps.is_empty() {
         return;
