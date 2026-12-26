@@ -218,6 +218,41 @@ fn is_linux_virtual_gpu() -> bool {
     false
 }
 
+/// Automatically picks the most reliable Sunshine hardware encoder on Linux.
+/// On real AMD (`0x1002`) / Intel (`0x8086`) GPUs without NVIDIA, prefers `vaapi`
+/// because Sunshine probes `vulkan` first and `hevc_vulkan` on AMD RADV can
+/// emit black frames under KMS capture.
+pub fn detect_recommended_linux_encoder() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        if is_linux_virtual_gpu() {
+            return None;
+        }
+        let mut has_nvidia = false;
+        let mut has_amd_or_intel = false;
+        if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+            for entry in entries.flatten() {
+                let vendor_path = entry.path().join("device").join("vendor");
+                if let Ok(raw) = std::fs::read_to_string(vendor_path) {
+                    match raw.trim().to_ascii_lowercase().as_str() {
+                        "0x10de" => has_nvidia = true,
+                        "0x1002" | "0x8086" => has_amd_or_intel = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if has_amd_or_intel && !has_nvidia {
+            return Some("vaapi");
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// Checks whether the installed Linux `sunshine` binary has `cap_sys_admin`
 /// required for `capture = kms` (bypasses Hyprland/KDE/GNOME compositors).
 /// Always returns `true` on Windows/macOS where KMS does not apply.

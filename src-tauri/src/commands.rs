@@ -581,6 +581,7 @@ pub async fn respond_session_request(
                 &settings.excluded_audio_apps,
                 &settings.gamepad_mode,
                 &settings.linux_capture,
+                &settings.host_encoder,
                 peer_name,
                 already_hosting,
             )

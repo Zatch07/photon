@@ -119,6 +119,7 @@ impl SidecarManager {
         excluded_audio_apps: &[String],
         gamepad_mode: &str,
         linux_capture: &str,
+        host_encoder: &str,
         peer_username: String,
         keep_alive_if_running: bool,
     ) -> AppResult<String> {
@@ -159,6 +160,21 @@ impl SidecarManager {
             None
         };
 
+        let effective_encoder: Option<&str> = {
+            let req = host_encoder.trim();
+            if req.eq_ignore_ascii_case("smart") || req.is_empty() {
+                let picked = deps::detect_recommended_linux_encoder();
+                if let Some(enc) = picked {
+                    tracing::info!(encoder = enc, "Smart-selected Linux encoder to avoid RADV Vulkan black screen");
+                }
+                picked
+            } else if req.eq_ignore_ascii_case("auto") {
+                None
+            } else {
+                Some(req)
+            }
+        };
+
         let is_alive = {
             if let Ok(mut guard) = self.sunshine_child.lock() {
                 guard
@@ -183,6 +199,7 @@ impl SidecarManager {
                 None,
                 gamepad_mode,
                 effective_capture,
+                effective_encoder,
             )?;
             creds
         } else {
@@ -211,6 +228,7 @@ impl SidecarManager {
                 virtual_sink.as_deref(),
                 gamepad_mode,
                 effective_capture,
+                effective_encoder,
             )?;
 
             let conf_arg = conf_path.to_string_lossy().to_string();

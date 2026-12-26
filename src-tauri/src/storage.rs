@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS settings (
     gamepad_mode       TEXT NOT NULL DEFAULT 'auto',
     linux_capture      TEXT NOT NULL DEFAULT 'smart',
     client_mouse_mode  TEXT NOT NULL DEFAULT 'desktop',
+    host_encoder       TEXT NOT NULL DEFAULT 'smart',
     updated_at         TEXT NOT NULL
 );
 
@@ -151,6 +152,12 @@ impl Storage {
                 [],
             )?;
         }
+        if !set_cols.iter().any(|name| name == "host_encoder") {
+            conn.execute(
+                "ALTER TABLE settings ADD COLUMN host_encoder TEXT NOT NULL DEFAULT 'smart'",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -233,7 +240,7 @@ impl Storage {
     /// Returns full persisted application settings.
     pub fn get_settings(&self) -> AppResult<AppSettings> {
         let conn = self.lock_conn()?;
-        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture, client_mouse_mode): (
+        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder): (
             String,
             Option<String>,
             u32,
@@ -245,8 +252,9 @@ impl Storage {
             String,
             String,
             String,
+            String,
         ) = conn.query_row(
-            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode
+            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder
              FROM settings WHERE id = 1",
             [],
             |r| {
@@ -262,6 +270,7 @@ impl Storage {
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
+                    r.get(11)?,
                 ))
             },
         )?;
@@ -286,6 +295,7 @@ impl Storage {
             gamepad_mode: normalize_gamepad_mode(&gamepad_mode),
             linux_capture: normalize_linux_capture(&linux_capture),
             client_mouse_mode: normalize_client_mouse_mode(&client_mouse_mode),
+            host_encoder: normalize_host_encoder(&host_encoder),
         })
     }
 
@@ -325,6 +335,7 @@ impl Storage {
         let gamepad_mode = normalize_gamepad_mode(&next.gamepad_mode);
         let linux_capture = normalize_linux_capture(&next.linux_capture);
         let client_mouse_mode = normalize_client_mouse_mode(&next.client_mouse_mode);
+        let host_encoder = normalize_host_encoder(&next.host_encoder);
         let now = Utc::now().to_rfc3339();
 
         let mut conn = self.lock_conn()?;
@@ -342,9 +353,10 @@ impl Storage {
                  gamepad_mode = ?9,
                  linux_capture = ?10,
                  client_mouse_mode = ?11,
-                 updated_at = ?12
+                 host_encoder = ?12,
+                 updated_at = ?13
              WHERE id = 1",
-            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, now],
+            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, now],
         )?;
 
         tx.execute("DELETE FROM excluded_audio_apps", [])?;
@@ -886,6 +898,17 @@ fn normalize_client_mouse_mode(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "game" => "game".to_owned(),
         _ => "desktop".to_owned(),
+    }
+}
+
+fn normalize_host_encoder(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => "auto".to_owned(),
+        "vaapi" => "vaapi".to_owned(),
+        "nvenc" => "nvenc".to_owned(),
+        "vulkan" => "vulkan".to_owned(),
+        "software" => "software".to_owned(),
+        _ => "smart".to_owned(),
     }
 }
 

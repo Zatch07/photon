@@ -197,6 +197,9 @@ pub struct AppSettings {
     /// Client Moonlight mouse mode: `"desktop"` (`--absolute-mouse`, visible cursor) or `"game"` (relative FPS mouse-look).
     #[serde(default = "default_client_mouse_mode")]
     pub client_mouse_mode: String,
+    /// Host Sunshine video encoder: `"smart"` (default: `vaapi` on Linux AMD/Intel), `"auto"`, `"vaapi"`, `"nvenc"`, `"vulkan"`, or `"software"`.
+    #[serde(default = "default_host_encoder")]
+    pub host_encoder: String,
 }
 
 fn default_gamepad_mode() -> String {
@@ -209,6 +212,10 @@ fn default_linux_capture() -> String {
 
 fn default_client_mouse_mode() -> String {
     "desktop".to_owned()
+}
+
+fn default_host_encoder() -> String {
+    "smart".to_owned()
 }
 
 /// A running Linux PipeWire audio stream shown in Settings -> App Audio Muting.

@@ -49,6 +49,7 @@ export const store = {
     gamepadMode: "auto",
     linuxCapture: "smart",
     clientMouseMode: "desktop",
+    hostEncoder: "smart",
   },
   friends: [],
   friendRequests: [],

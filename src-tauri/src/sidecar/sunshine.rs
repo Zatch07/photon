@@ -58,6 +58,7 @@ pub fn render_sunshine_config(
     virtual_sink: Option<&str>,
     gamepad_mode: &str,
     linux_capture: Option<&str>,
+    encoder: Option<&str>,
     credentials_file: &Path,
     state_file: &Path,
     log_path: &Path,
@@ -96,6 +97,14 @@ pub fn render_sunshine_config(
         lines.push(format!("capture = {cap}"));
     }
 
+    if let Some(enc) = encoder
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .filter(|e| matches!(e.as_str(), "vaapi" | "nvenc" | "vulkan" | "software"))
+    {
+        lines.push(format!("encoder = {enc}"));
+    }
+
     if let Some(sink) = virtual_sink.filter(|s| !s.trim().is_empty()) {
         lines.push(format!("virtual_sink = {}", sink.trim()));
     }
@@ -111,6 +120,7 @@ pub fn prepare_sunshine_files(
     virtual_sink: Option<&str>,
     gamepad_mode: &str,
     linux_capture: Option<&str>,
+    encoder: Option<&str>,
 ) -> AppResult<(PathBuf, SunshineCredentials)> {
     let creds_dir = runtime_dir.join(SUNSHINE_CREDS_DIR);
     std::fs::create_dir_all(&creds_dir)?;
@@ -130,6 +140,7 @@ pub fn prepare_sunshine_files(
         virtual_sink,
         gamepad_mode,
         linux_capture,
+        encoder,
         &state_creds_path,
         &state_path,
         &log_path,
@@ -527,6 +538,7 @@ mod tests {
             None,
             "auto",
             Some("kms"),
+            Some("vaapi"),
             p,
             p,
             p,
@@ -535,6 +547,7 @@ mod tests {
             p,
         );
         assert!(kms.contains("capture = kms"));
+        assert!(kms.contains("encoder = vaapi"));
         assert!(kms.contains("gamepad = auto"));
 
         let auto = super::render_sunshine_config(
@@ -542,6 +555,7 @@ mod tests {
             &crate::models::StreamingSettings::default(),
             None,
             "ds4",
+            Some("auto"),
             Some("auto"),
             p,
             p,
@@ -551,6 +565,7 @@ mod tests {
             p,
         );
         assert!(!auto.contains("capture ="));
+        assert!(!auto.contains("encoder ="));
         assert!(auto.contains("gamepad = ds4"));
     }
 }

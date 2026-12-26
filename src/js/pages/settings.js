@@ -155,6 +155,17 @@ export function renderSettings(root, { rerender, updateTopbar }) {
               <option value="game" ${s.clientMouseMode === "game" ? "selected" : ""}>Game Mode (relative mouse — FPS / 3D games)</option>
             </select>
           </div>
+          <div class="field">
+            <label for="setting-host-encoder">Host Video Encoder</label>
+            <select id="setting-host-encoder" class="select">
+              <option value="smart" ${(s.hostEncoder || "smart") === "smart" ? "selected" : ""}>Smart Auto (prefers VA-API on AMD/Intel Linux)</option>
+              <option value="vaapi" ${s.hostEncoder === "vaapi" ? "selected" : ""}>VA-API (AMD / Intel Linux)</option>
+              <option value="nvenc" ${s.hostEncoder === "nvenc" ? "selected" : ""}>NVENC (NVIDIA)</option>
+              <option value="vulkan" ${s.hostEncoder === "vulkan" ? "selected" : ""}>Vulkan Video</option>
+              <option value="software" ${s.hostEncoder === "software" ? "selected" : ""}>Software (CPU libx264)</option>
+              <option value="auto" ${s.hostEncoder === "auto" ? "selected" : ""}>Auto (Sunshine default)</option>
+            </select>
+          </div>
           ${
             isLinux
               ? `<div class="field">
@@ -336,6 +347,8 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       root.querySelector("#setting-mouse-mode")?.value || store.settings.clientMouseMode || "desktop";
     const linuxCapture =
       root.querySelector("#setting-linux-capture")?.value || store.settings.linuxCapture || "smart";
+    const hostEncoder =
+      root.querySelector("#setting-host-encoder")?.value || store.settings.hostEncoder || "smart";
 
     try {
       const updated = await api.updateSettings({
@@ -352,6 +365,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         gamepadMode,
         linuxCapture,
         clientMouseMode,
+        hostEncoder,
       });
       store.settings = updated;
       store.identity.username = updated.username;
