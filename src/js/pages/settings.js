@@ -265,6 +265,14 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         </button>
       </div>
 
+      <div class="audio-tip-box">
+        <strong>Tip (Prevent Echo &amp; Missing Voice Audio):</strong>
+        In Discord, Vesktop, TeamSpeak, or other voice/streaming apps, set the app's
+        <strong>Output Device</strong> directly to your actual headphones/speakers (instead of
+        <code>Default</code>). That way, when Sunshine switches the system default output sink
+        while hosting, you still hear your friends clearly and they never hear themselves echoed back.
+      </div>
+
       <div class="form-row" style="margin-bottom: 10px;">
         <select id="audio-app-select" class="select" style="flex: 1;" ${availableToPick.length === 0 ? "disabled" : ""}>
           ${

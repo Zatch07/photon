@@ -111,6 +111,8 @@ On first launch, Photon checks whether **Sunshine** and **Moonlight** are instal
 
 Configure apps in **Settings → App Audio Muting** using the running-app dropdown or manual text input (for example, `discord-canary` matches `Discord Canary`, `DiscordCanary`, and `/usr/lib/discord-canary/DiscordCanary`).
 
+> **Tip (Prevent Echo & Missing Voice Audio):** In Discord, Vesktop, TeamSpeak, or other voice/streaming apps, set the app's **Output Device** directly to your actual headphones/speakers instead of `Default`. That prevents Sunshine's virtual sink from hijacking your voice chat — so you keep hearing your friends clearly and they never hear themselves echoed back.
+
 ---
 
 ## Troubleshooting

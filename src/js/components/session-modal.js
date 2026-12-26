@@ -60,6 +60,11 @@ export function openSessionModal(prompt, onClose) {
         }
       </div>
 
+      <div class="audio-tip-box" style="margin-top: 12px; margin-bottom: 0;">
+        <strong>Audio tip:</strong> In Discord / Vesktop, set <strong>Output Device</strong> to your real
+        headphones/speakers (not <code>Default</code>) to avoid echo or missing voice chat while hosting.
+      </div>
+
       <div class="modal-actions">
         <button id="session-decline-btn" class="btn btn-danger" type="button">Decline</button>
         <button id="session-accept-btn" class="btn btn-primary" type="button">Accept Session</button>

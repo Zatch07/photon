@@ -1674,6 +1674,22 @@ select,
   gap: 6px;
 }
 
+.audio-tip-box {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  background: var(--bg-interactive);
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--mode-accent);
+  border-radius: var(--radius-sm);
+}
+
+.audio-tip-box strong {
+  color: var(--text-primary);
+}
+
 .chat-form .input {
   flex: 1;
   padding: 6px 10px;
