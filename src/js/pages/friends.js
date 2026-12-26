@@ -155,7 +155,7 @@ export function renderFriends(root, { rerender, updateBadges }) {
                        </label>
                      </div>
                      <div class="friend-perms-row" style="margin-top: 6px; gap: 6px; flex-wrap: wrap;">
-                       <span class="list-item-sub" style="margin-right: 2px;">Client Quality:</span>
+                       <span class="list-item-sub" style="margin-right: 2px;">Stream Quality:</span>
                        <select class="select input-sm friend-prof-res" data-id="${escapeHtml(friend.endpointId)}" style="width: auto; min-width: 112px;">
                          <option value="" ${!friend.streamingProfile ? "selected" : ""}>Global default</option>
                          <option value="1280x720" ${friend.streamingProfile?.resolution?.height === 720 ? "selected" : ""}>720p</option>

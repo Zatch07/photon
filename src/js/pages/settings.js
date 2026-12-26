@@ -123,7 +123,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
 
       <section class="card">
         <h2 class="card-title">Streaming Presets</h2>
-        <p class="card-desc">Applied to Sunshine (Host max bitrate) and Moonlight CLI flags (Client).</p>
+        <p class="card-desc">Host sets resolution, FPS, and bitrate for incoming friends (also via Quick Host Quality on Dashboard). Video Codec and Mouse Mode apply on Client.</p>
         <div class="form-grid">
           <div class="field">
             <label for="setting-bitrate">Bitrate (kbps)</label>
@@ -180,6 +180,15 @@ export function renderSettings(root, { rerender, updateTopbar }) {
             <select id="setting-mouse-mode" class="select">
               <option value="desktop" ${(s.clientMouseMode || "desktop") === "desktop" ? "selected" : ""}>Desktop Mode (visible cursor — VMs &amp; desktop)</option>
               <option value="game" ${s.clientMouseMode === "game" ? "selected" : ""}>Game Mode (relative mouse — FPS / 3D games)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="setting-video-codec">Client Video Codec</label>
+            <select id="setting-video-codec" class="select">
+              <option value="auto" ${(s.clientVideoCodec || "auto") === "auto" ? "selected" : ""}>Auto (Moonlight chooses)</option>
+              <option value="AV1" ${s.clientVideoCodec === "AV1" ? "selected" : ""}>AV1 (sharpest — RX 7000 / RTX 40+ / Arc)</option>
+              <option value="HEVC" ${s.clientVideoCodec === "HEVC" ? "selected" : ""}>HEVC / H.265 (great quality &amp; compatibility)</option>
+              <option value="H.264" ${s.clientVideoCodec === "H.264" ? "selected" : ""}>H.264 (widest compatibility)</option>
             </select>
           </div>
           <div class="field">
@@ -389,6 +398,8 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     const gamepadMode = root.querySelector("#setting-gamepad-mode")?.value || "auto";
     const clientMouseMode =
       root.querySelector("#setting-mouse-mode")?.value || store.settings.clientMouseMode || "desktop";
+    const clientVideoCodec =
+      root.querySelector("#setting-video-codec")?.value || store.settings.clientVideoCodec || "auto";
     const linuxCapture =
       root.querySelector("#setting-linux-capture")?.value || store.settings.linuxCapture || "smart";
     const hostEncoder =
@@ -415,6 +426,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         gamepadMode,
         linuxCapture,
         clientMouseMode,
+        clientVideoCodec,
         hostEncoder,
         closeToTray,
         desktopNotifications,

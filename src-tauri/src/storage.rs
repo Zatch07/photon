@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS settings (
     host_encoder       TEXT NOT NULL DEFAULT 'smart',
     close_to_tray         INTEGER NOT NULL DEFAULT 1,
     desktop_notifications INTEGER NOT NULL DEFAULT 1,
+    client_video_codec    TEXT NOT NULL DEFAULT 'auto',
     updated_at            TEXT NOT NULL
 );
 
@@ -180,6 +181,12 @@ impl Storage {
                 [],
             )?;
         }
+        if !set_cols.iter().any(|name| name == "client_video_codec") {
+            conn.execute(
+                "ALTER TABLE settings ADD COLUMN client_video_codec TEXT NOT NULL DEFAULT 'auto'",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -262,7 +269,7 @@ impl Storage {
     /// Returns full persisted application settings.
     pub fn get_settings(&self) -> AppResult<AppSettings> {
         let conn = self.lock_conn()?;
-        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications): (
+        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, client_video_codec): (
             String,
             Option<String>,
             u32,
@@ -277,8 +284,9 @@ impl Storage {
             String,
             i64,
             i64,
+            String,
         ) = conn.query_row(
-            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications
+            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, client_video_codec
              FROM settings WHERE id = 1",
             [],
             |r| {
@@ -297,6 +305,7 @@ impl Storage {
                     r.get(11)?,
                     r.get(12)?,
                     r.get(13)?,
+                    r.get(14)?,
                 ))
             },
         )?;
@@ -324,6 +333,7 @@ impl Storage {
             host_encoder: normalize_host_encoder(&host_encoder),
             close_to_tray: close_to_tray != 0,
             desktop_notifications: desktop_notifications != 0,
+            client_video_codec: normalize_client_video_codec(&client_video_codec),
         })
     }
 
@@ -366,6 +376,7 @@ impl Storage {
         let host_encoder = normalize_host_encoder(&next.host_encoder);
         let close_to_tray = if next.close_to_tray { 1i64 } else { 0i64 };
         let desktop_notifications = if next.desktop_notifications { 1i64 } else { 0i64 };
+        let client_video_codec = normalize_client_video_codec(&next.client_video_codec);
         let now = Utc::now().to_rfc3339();
 
         let mut conn = self.lock_conn()?;
@@ -386,9 +397,10 @@ impl Storage {
                  host_encoder = ?12,
                  close_to_tray = ?13,
                  desktop_notifications = ?14,
-                 updated_at = ?15
+                 client_video_codec = ?15,
+                 updated_at = ?16
              WHERE id = 1",
-            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, now],
+            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, client_video_codec, now],
         )?;
 
         tx.execute("DELETE FROM excluded_audio_apps", [])?;
@@ -978,6 +990,15 @@ fn normalize_client_mouse_mode(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "game" => "game".to_owned(),
         _ => "desktop".to_owned(),
+    }
+}
+
+fn normalize_client_video_codec(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "h.264" | "h264" => "H.264".to_owned(),
+        "hevc" | "h265" | "h.265" => "HEVC".to_owned(),
+        "av1" => "AV1".to_owned(),
+        _ => "auto".to_owned(),
     }
 }
 

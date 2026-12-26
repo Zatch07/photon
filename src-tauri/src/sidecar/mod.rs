@@ -340,12 +340,18 @@ impl SidecarManager {
         peer_endpoint_id: &str,
         streaming: &StreamingSettings,
         client_mouse_mode: &str,
+        client_video_codec: &str,
         pairing_pin: Option<&str>,
     ) -> AppResult<()> {
         self.stop_moonlight();
 
         let profile_dir = prepare_moonlight_profile(app, peer_endpoint_id)?;
-        let stream_args = moonlight::stream_args(moonlight::DEFAULT_APP_NAME, streaming, client_mouse_mode);
+        let stream_args = moonlight::stream_args(
+            moonlight::DEFAULT_APP_NAME,
+            streaming,
+            client_mouse_mode,
+            client_video_codec,
+        );
 
         let proc = if let Some(system_bin) = deps::find_moonlight() {
             tracing::info!(

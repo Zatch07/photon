@@ -541,6 +541,7 @@ pub async fn send_session_request(
             session_id: resp_id,
             permissions,
             pairing_pin,
+            host_streaming,
         } => {
             // Establish the Client-side 127.0.0.1 TCP+UDP QUIC tunnel immediately.
             // If a local port conflict occurred after approval, notify Host so it never hangs on "Negotiating".
@@ -562,14 +563,26 @@ pub async fn send_session_request(
             };
             *state.client_tunnel.write().await = Some(tunnel);
 
-            // Spawn Moonlight targeting 127.0.0.1 over the tunnel (using an isolated profile per friend).
-            // Prefer the friend's custom streaming profile override when configured.
+            // Prefer Host's chosen resolution/FPS/bitrate (Parsec-style), falling back to Client's
+            // per-friend override or global preset when connecting to an older Host.
             let settings = state.storage.get_settings()?;
-            let effective_streaming = state
-                .storage
-                .get_friend(&endpoint_id)?
-                .and_then(|f| f.streaming_profile)
-                .unwrap_or_else(|| settings.streaming.clone());
+            let effective_streaming = host_streaming.unwrap_or_else(|| {
+                state
+                    .storage
+                    .get_friend(&endpoint_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|f| f.streaming_profile)
+                    .unwrap_or_else(|| settings.streaming.clone())
+            });
+            tracing::info!(
+                w = effective_streaming.resolution.width,
+                h = effective_streaming.resolution.height,
+                fps = effective_streaming.fps,
+                bitrate_kbps = effective_streaming.bitrate_kbps,
+                codec = %settings.client_video_codec,
+                "Launching Moonlight with effective streaming profile"
+            );
             if let Err(err) = state
                 .sidecars
                 .start_moonlight_client(
@@ -577,6 +590,7 @@ pub async fn send_session_request(
                     &endpoint_id,
                     &effective_streaming,
                     &settings.client_mouse_mode,
+                    &settings.client_video_codec,
                     pairing_pin.as_deref(),
                 )
                 .await
@@ -633,7 +647,7 @@ pub async fn respond_session_request(
     permissions: InputPermissions,
 ) -> AppResult<()> {
     // Claim the pending request immediately so double-clicks cannot spawn Sunshine twice.
-    let Some((peer_name, tx)) = state.pending_sessions.take(&session_id) else {
+    let Some((peer_endpoint_id, peer_name, tx)) = state.pending_sessions.take(&session_id) else {
         return Err(AppError::NotFound(
             "Session request expired or was already handled".into(),
         ));
@@ -663,12 +677,19 @@ pub async fn respond_session_request(
         };
 
         let settings = state.storage.get_settings()?;
+        let host_streaming = state
+            .storage
+            .get_friend(&peer_endpoint_id)
+            .ok()
+            .flatten()
+            .and_then(|f| f.streaming_profile)
+            .unwrap_or_else(|| settings.streaming.clone());
         let pairing_pin = match state
             .sidecars
             .start_sunshine_host(
                 &app,
                 effective_perms,
-                &settings.streaming,
+                &host_streaming,
                 &settings.excluded_audio_apps,
                 &settings.gamepad_mode,
                 &settings.linux_capture,
@@ -695,6 +716,7 @@ pub async fn respond_session_request(
             session_id: session_id.clone(),
             permissions: effective_perms,
             pairing_pin,
+            host_streaming: Some(host_streaming),
         }
     } else {
         SessionResponse::Declined {

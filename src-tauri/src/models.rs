@@ -210,6 +210,9 @@ pub struct AppSettings {
     /// When `true` (default), shows native OS notifications for requests, friend online, and chat while unfocused.
     #[serde(default = "default_desktop_notifications")]
     pub desktop_notifications: bool,
+    /// Client Moonlight video codec preference: `"auto"`, `"H.264"`, `"HEVC"`, or `"AV1"`.
+    #[serde(default = "default_client_video_codec")]
+    pub client_video_codec: String,
 }
 
 fn default_gamepad_mode() -> String {
@@ -234,6 +237,10 @@ fn default_close_to_tray() -> bool {
 
 fn default_desktop_notifications() -> bool {
     true
+}
+
+fn default_client_video_codec() -> String {
+    "auto".to_owned()
 }
 
 /// A running Linux PipeWire audio stream shown in Settings -> App Audio Muting.

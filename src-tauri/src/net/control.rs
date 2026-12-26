@@ -331,12 +331,16 @@ impl ControlHandler {
                             )));
                         }
                     };
+                    let host_streaming = friend_record
+                        .as_ref()
+                        .and_then(|f| f.streaming_profile.clone())
+                        .unwrap_or_else(|| settings.streaming.clone());
                     match self
                         .sidecars
                         .start_sunshine_host(
                             &self.app,
                             saved_permissions,
-                            &settings.streaming,
+                            &host_streaming,
                             &settings.excluded_audio_apps,
                             &settings.gamepad_mode,
                             &settings.linux_capture,
@@ -359,6 +363,7 @@ impl ControlHandler {
                                 session_id: session_id.clone(),
                                 permissions: saved_permissions,
                                 pairing_pin: Some(pin),
+                                host_streaming: Some(host_streaming),
                             }
                         }
                         Err(err) => {
@@ -371,9 +376,11 @@ impl ControlHandler {
                         }
                     }
                 } else {
-                    let rx = self
-                        .pending_sessions
-                        .insert(session_id.clone(), display_username.clone());
+                    let rx = self.pending_sessions.insert(
+                        session_id.clone(),
+                        remote_str.clone(),
+                        display_username.clone(),
+                    );
                     let prompt = IncomingSessionPrompt {
                         session_id: session_id.clone(),
                         peer_endpoint_id: remote_str.clone(),

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::models::{AppMode, InputPermissions};
+use crate::models::{AppMode, InputPermissions, StreamingSettings};
 
 /// Maximum JSON control frame size (64 KiB) to guard against oversized payloads.
 pub const MAX_CONTROL_MSG_BYTES: usize = 64 * 1024;
@@ -53,6 +53,9 @@ pub enum SessionResponse {
         permissions: InputPermissions,
         /// Optional one-time PIN used for automated Sunshine/Moonlight pairing.
         pairing_pin: Option<String>,
+        /// Host-chosen resolution, FPS, and bitrate applied by the Client's Moonlight launch.
+        #[serde(default)]
+        host_streaming: Option<StreamingSettings>,
     },
     Declined {
         session_id: String,
