@@ -307,7 +307,15 @@ export function renderSettings(root, { rerender, updateTopbar }) {
             ? `<strong>Windows note (stream-only audio):</strong> Photon no longer mutes apps locally on Windows (since Windows mute would silence Discord for you too). For true stream-only exclusion on Windows, route Discord/voice chat to your headphones directly and use a virtual audio device (like VB-Cable, SteelSeries Sonar, or VoiceMeeter) for game audio.`
             : isMac
               ? `<div>
-                   <strong>macOS note (BlackHole 2ch):</strong> macOS needs <strong>BlackHole 2ch</strong> or a native Core Audio Process Tap helper to mute a specific app (like Discord) for the stream.
+                   <div class="form-row" style="align-items: center; gap: 10px; margin-bottom: 8px;">
+                     <label class="label" for="setting-macos-audio-mode" style="margin: 0; white-space: nowrap;">Host Audio Channel</label>
+                     <select id="setting-macos-audio-mode" class="select" style="flex: 1;">
+                       <option value="normal" ${(s.macosAudioMode || "normal") === "normal" ? "selected" : ""}>Normal (macOS System Audio)</option>
+                       <option value="blackhole" ${s.macosAudioMode === "blackhole" ? "selected" : ""}>BlackHole 2ch (Isolated — falls back to Normal if missing)</option>
+                     </select>
+                   </div>
+                   <strong>macOS note:</strong> Only uses <strong>BlackHole 2ch</strong> when installed and selected above — otherwise Photon uses the normal system audio channel.
+                   To isolate Discord with BlackHole 2ch, create a <em>Multi-Output Device</em> (Headphones + BlackHole 2ch, Drift Correction on BlackHole) as macOS Output, set Discord Output Device to your real headphones, and allow <strong>Microphone</strong> permission once.
                    ${
                      store.depStatus?.blackholeInstalled
                        ? `<span class="badge badge-online" style="margin-left: 6px;">BlackHole 2ch installed</span>`
@@ -416,6 +424,8 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       root.querySelector("#setting-linux-capture")?.value || store.settings.linuxCapture || "smart";
     const hostEncoder =
       root.querySelector("#setting-host-encoder")?.value || store.settings.hostEncoder || "smart";
+    const macosAudioMode =
+      root.querySelector("#setting-macos-audio-mode")?.value || store.settings.macosAudioMode || "normal";
     const closeToTray =
       (root.querySelector("#setting-close-behavior")?.value || "tray") !== "quit";
     const desktopNotifications =
@@ -440,6 +450,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         clientMouseMode,
         clientVideoCodec,
         hostEncoder,
+        macosAudioMode,
         closeToTray,
         desktopNotifications,
       });
@@ -536,6 +547,27 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       showToast(String(err), "error");
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#setting-macos-audio-mode")?.addEventListener("change", async (e) => {
+    const mode = e.currentTarget.value === "blackhole" ? "blackhole" : "normal";
+    if (mode === "blackhole" && !store.depStatus?.blackholeInstalled) {
+      showToast("BlackHole 2ch is not installed — Photon will use the normal audio channel until you install it.");
+    }
+    try {
+      const updated = await api.updateSettings({ ...store.settings, macosAudioMode: mode });
+      store.settings = updated;
+      showToast(
+        mode === "blackhole"
+          ? store.depStatus?.blackholeInstalled
+            ? "macOS audio channel set to BlackHole 2ch."
+            : "Saved BlackHole 2ch (falls back to Normal until installed)."
+          : "macOS audio channel set to Normal (System Audio).",
+        "success"
+      );
+    } catch (err) {
+      showToast(String(err), "error");
     }
   });
 

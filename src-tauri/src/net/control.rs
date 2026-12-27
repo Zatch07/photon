@@ -346,6 +346,7 @@ impl ControlHandler {
                             saved_permissions,
                             &host_streaming,
                             &settings.excluded_audio_apps,
+                            &settings.macos_audio_mode,
                             &settings.gamepad_mode,
                             &settings.linux_capture,
                             &settings.host_encoder,

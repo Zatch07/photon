@@ -71,9 +71,19 @@ export function openSessionModal(prompt, onClose) {
       ${
         isMac
           ? `<div class="audio-tip-box" id="modal-mac-audio-box" style="margin-top: 10px; margin-bottom: 0;">
-               <div>
-                 <strong>macOS app muting:</strong> macOS needs <strong>BlackHole 2ch</strong> or a native
-                 Core Audio Process Tap helper to mute a specific app (like Discord) for the stream.
+               <div class="form-row" style="align-items: center; gap: 8px; margin-bottom: 6px;">
+                 <label class="label" for="modal-mac-audio-mode" style="margin: 0; white-space: nowrap;">Audio Channel</label>
+                 <select id="modal-mac-audio-mode" class="select" style="flex: 1;">
+                   <option value="normal" ${(store.settings?.macosAudioMode || "normal") === "normal" ? "selected" : ""}>Normal (System Audio)</option>
+                   <option value="blackhole" ${store.settings?.macosAudioMode === "blackhole" ? "selected" : ""} ${blackholeMissing ? "disabled" : ""}>BlackHole 2ch${blackholeMissing ? " (not installed)" : " (Isolated)"}</option>
+                 </select>
+               </div>
+               <div style="font-size: 12px;">
+                 ${
+                   blackholeMissing
+                     ? `Using <strong>Normal</strong> audio. Install <strong>BlackHole 2ch</strong> if you want to mute a specific app (like Discord) for the stream.`
+                     : `Pick <strong>BlackHole 2ch</strong> to isolate Discord (set Discord Output to real headphones &amp; macOS Output to a Multi-Output Device).`
+                 }
                </div>
                ${
                  blackholeMissing
@@ -81,7 +91,7 @@ export function openSessionModal(prompt, onClose) {
                         <button id="modal-install-blackhole-btn" class="btn btn-primary btn-sm" type="button">Install BlackHole 2ch</button>
                         <button id="modal-recheck-blackhole-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
                       </div>`
-                   : `<div class="list-item-sub" style="margin-top: 6px;">BlackHole 2ch detected.</div>`
+                   : ""
                }
              </div>`
           : ""
@@ -121,6 +131,21 @@ export function openSessionModal(prompt, onClose) {
   };
 
   let handled = false;
+
+  backdrop.querySelector("#modal-mac-audio-mode")?.addEventListener("change", async (e) => {
+    const mode = e.currentTarget.value === "blackhole" ? "blackhole" : "normal";
+    try {
+      store.settings = await api.updateSettings({ ...store.settings, macosAudioMode: mode });
+      showToast(
+        mode === "blackhole"
+          ? "Using BlackHole 2ch audio channel for this host session."
+          : "Using normal macOS system audio channel.",
+        "success"
+      );
+    } catch (err) {
+      showToast(String(err), "error");
+    }
+  });
 
   backdrop.querySelector("#modal-install-blackhole-btn")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;

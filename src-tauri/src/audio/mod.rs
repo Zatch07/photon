@@ -62,10 +62,12 @@ pub fn list_running_streams(excluded_apps: &[String]) -> Vec<AudioAppStream> {
 }
 
 /// Applies per-app audio muting/exclusion when starting a Host session.
-/// Returns `Some(sink_name)` when Sunshine should capture from a virtual sink (Linux PipeWire).
-pub fn apply_capture_exclusions(excluded_apps: &[String]) -> Option<String> {
+/// Returns `Some(sink_name)` when Sunshine should capture from a virtual sink
+/// (Linux PipeWire `photon_capture` or macOS `BlackHole 2ch` when selected and installed).
+pub fn apply_capture_exclusions(excluded_apps: &[String], macos_audio_mode: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
+        let _ = macos_audio_mode;
         // Do NOT mute apps via Windows WASAPI ISimpleAudioVolume — that silences Discord/voice chat
         // for the Host too instead of only excluding it from the stream.
         if !excluded_apps.is_empty() {
@@ -79,6 +81,7 @@ pub fn apply_capture_exclusions(excluded_apps: &[String]) -> Option<String> {
 
     #[cfg(target_os = "linux")]
     {
+        let _ = macos_audio_mode;
         if excluded_apps.is_empty() {
             return None;
         }
@@ -93,13 +96,13 @@ pub fn apply_capture_exclusions(excluded_apps: &[String]) -> Option<String> {
 
     #[cfg(target_os = "macos")]
     {
-        macos_audio::notify_macos_exclusions(excluded_apps);
-        None
+        let installed = crate::sidecar::deps::check_blackhole_2ch_installed();
+        macos_audio::resolve_macos_audio_sink(macos_audio_mode, installed, excluded_apps)
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
-        let _ = excluded_apps;
+        let _ = (excluded_apps, macos_audio_mode);
         None
     }
 }

@@ -68,13 +68,38 @@ pub fn list_running_apps(excluded_apps: &[String]) -> Vec<AudioAppStream> {
     apps
 }
 
-/// Logs an honest status message on macOS when the user has configured app audio exclusions.
-pub fn notify_macos_exclusions(excluded_apps: &[String]) {
-    if excluded_apps.is_empty() {
-        return;
+pub const BLACKHOLE_2CH_SINK: &str = "BlackHole 2ch";
+
+/// Picks Sunshine's `audio_sink` on macOS:
+/// - `"blackhole"` mode uses `"BlackHole 2ch"` ONLY when BlackHole 2ch is installed;
+///   otherwise falls back cleanly to `None` (normal macOS system audio tap).
+/// - `"normal"` mode always returns `None` (normal macOS system audio tap).
+pub fn resolve_macos_audio_sink(
+    macos_audio_mode: &str,
+    blackhole_installed: bool,
+    excluded_apps: &[String],
+) -> Option<String> {
+    let wants_blackhole = macos_audio_mode.trim().eq_ignore_ascii_case("blackhole");
+    if wants_blackhole {
+        if blackhole_installed {
+            tracing::info!(
+                sink = BLACKHOLE_2CH_SINK,
+                excluded = ?excluded_apps,
+                "Using BlackHole 2ch audio channel on macOS (route Discord to real headphones and games to Multi-Output Device)"
+            );
+            return Some(BLACKHOLE_2CH_SINK.to_owned());
+        }
+        tracing::warn!(
+            "BlackHole 2ch channel selected but driver is not installed — falling back to normal macOS system audio channel"
+        );
+        return None;
     }
-    tracing::info!(
-        apps = ?excluded_apps,
-        "macOS per-app audio muting is not yet active without BlackHole 2ch or a Core Audio Process Tap helper"
-    );
+
+    if !excluded_apps.is_empty() {
+        tracing::info!(
+            apps = ?excluded_apps,
+            "Using normal macOS system audio channel (switch to BlackHole 2ch channel in Settings to exclude specific apps)"
+        );
+    }
+    None
 }

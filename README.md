@@ -66,7 +66,7 @@ Download the latest release for your OS from [**GitHub Releases**](https://githu
   sudo apt install ./Photon_*_amd64.deb
   ```
   *(Requires native Sunshine/Moonlight for now.)*
-* **macOS (Apple Silicon):** Open `Photon_*_aarch64.dmg`, drag **Photon** into **Applications**, then run `xattr -cr /Applications/Photon.app` once in Terminal (not Apple-notarized yet). Grant **Screen Recording** + **Accessibility** permissions when prompted, and install Sunshine/Moonlight via Homebrew.
+* **macOS (Apple Silicon):** Open `Photon_*_aarch64.dmg`, drag **Photon** into **Applications**, then run `xattr -cr /Applications/Photon.app` once in Terminal (not Apple-notarized yet). Grant **Screen & System Audio Recording** and **Accessibility** *(renamed **Device Control and Data Access** on macOS 27.2.1)* for both Photon and `/opt/homebrew/bin/sunshine`, and install Sunshine/Moonlight via Homebrew. For stream-only Discord exclusion, install **BlackHole 2ch** and switch the macOS **Host Audio Channel** in Settings.
 
 ---
 

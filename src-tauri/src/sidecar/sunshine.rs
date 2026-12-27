@@ -106,8 +106,8 @@ pub fn render_sunshine_config(
     }
 
     if let Some(sink) = virtual_sink.filter(|s| !s.trim().is_empty()) {
-        // On Linux, Sunshine ignores `virtual_sink` (Windows-only) and reads `audio_sink`.
-        let key = audio_sink_config_key(cfg!(target_os = "linux"));
+        // On Linux and macOS, Sunshine ignores `virtual_sink` (Windows-only) and reads `audio_sink`.
+        let key = audio_sink_config_key(cfg!(any(target_os = "linux", target_os = "macos")));
         lines.push(format!("{key} = {}", sink.trim()));
     }
 

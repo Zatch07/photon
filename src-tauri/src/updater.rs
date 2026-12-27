@@ -19,6 +19,7 @@ use crate::sidecar::deps;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_API_URL: &str = "https://api.github.com/repos/Zatch07/photon/releases/latest";
+pub const RELEASES_LATEST_URL: &str = "https://github.com/Zatch07/photon/releases/latest";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Zatch07/photon/releases";
 const ALLOWED_DOWNLOAD_PREFIXES: &[&str] = &[
     "https://github.com/Zatch07/photon/releases/download/",
@@ -49,24 +50,40 @@ pub async fn check_for_updates() -> AppResult<UpdateCheckResult> {
         .build()
         .map_err(|e| AppError::Internal(format!("Failed to build update client: {e}")))?;
 
-    let resp = client
+    let release = match client
         .get(RELEASES_API_URL)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| AppError::Internal(format!("Could not reach GitHub Releases: {e}")))?;
-
-    if !resp.status().is_success() {
-        return Err(AppError::Internal(format!(
-            "GitHub Releases returned HTTP {} (make sure a release is published).",
-            resp.status()
-        )));
-    }
-
-    let release: GithubRelease = resp
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("Invalid release metadata from GitHub: {e}")))?;
+    {
+        Ok(resp) if resp.status().is_success() => resp
+            .json::<GithubRelease>()
+            .await
+            .map_err(|e| AppError::Internal(format!("Invalid release metadata from GitHub: {e}")))?,
+        Ok(resp) => {
+            let status = resp.status();
+            tracing::warn!(%status, "GitHub REST API failed for update check; trying web redirect fallback");
+            match fetch_latest_release_via_web().await {
+                Ok(fallback) => fallback,
+                Err(fallback_err) => {
+                    let hint = if status.as_u16() == 403 || status.as_u16() == 429 {
+                        "GitHub API rate limit hit (60 req/hr per shared IP)."
+                    } else {
+                        "Make sure a release is published."
+                    };
+                    return Err(AppError::Internal(format!(
+                        "GitHub Releases returned HTTP {status} ({hint}) Web fallback also failed: {fallback_err}"
+                    )));
+                }
+            }
+        }
+        Err(api_err) => {
+            tracing::warn!(%api_err, "GitHub REST API unreachable; trying web redirect fallback");
+            fetch_latest_release_via_web()
+                .await
+                .map_err(|_| AppError::Internal(format!("Could not reach GitHub Releases: {api_err}")))?
+        }
+    };
 
     let latest_clean = strip_v_prefix(&release.tag_name).to_owned();
     let update_available = is_newer_version(&latest_clean, CURRENT_VERSION);
@@ -293,6 +310,87 @@ fn launch_downloaded_installer(path: &PathBuf, name: &str) -> AppResult<UpdateIn
     }
 }
 
+/// Fallback when `api.github.com` returns 403/429 (unauthenticated 60 req/hr shared-IP limit):
+/// resolves the latest release tag via `github.com/.../releases/latest` redirect and scrapes
+/// direct download links from `releases/expanded_assets/<tag>`.
+async fn fetch_latest_release_via_web() -> AppResult<GithubRelease> {
+    let no_redirect = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!("Photon/{CURRENT_VERSION}"))
+        .build()
+        .map_err(|e| AppError::Internal(format!("Failed to build fallback client: {e}")))?;
+
+    let resp = no_redirect
+        .get(RELEASES_LATEST_URL)
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("Could not reach GitHub releases page: {e}")))?;
+
+    let location = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| AppError::Internal("Missing redirect Location header from GitHub".into()))?
+        .to_owned();
+
+    let tag = location
+        .rsplit("/releases/tag/")
+        .next()
+        .map(|s| s.split(['?', '#']).next().unwrap_or(s).trim())
+        .filter(|s| !s.is_empty() && !s.contains('/'))
+        .ok_or_else(|| AppError::Internal(format!("Unexpected GitHub redirect: {location}")))?
+        .to_owned();
+
+    let web = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent(format!("Photon/{CURRENT_VERSION}"))
+        .build()
+        .map_err(|e| AppError::Internal(format!("Failed to build assets client: {e}")))?;
+
+    let assets_url = format!("{RELEASES_PAGE_URL}/expanded_assets/{tag}");
+    let html = web
+        .get(&assets_url)
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed fetching release assets: {e}")))?
+        .error_for_status()
+        .map_err(|e| AppError::Internal(format!("GitHub assets page returned error: {e}")))?
+        .text()
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed reading release assets HTML: {e}")))?;
+
+    let assets = parse_expanded_assets_html(&html, &tag);
+    Ok(GithubRelease {
+        tag_name: tag.clone(),
+        html_url: format!("{RELEASES_PAGE_URL}/tag/{tag}"),
+        body: None,
+        assets,
+    })
+}
+
+fn parse_expanded_assets_html(html: &str, tag: &str) -> Vec<GithubAsset> {
+    let prefix = format!("/Zatch07/photon/releases/download/{tag}/");
+    let mut seen = std::collections::HashSet::new();
+    let mut assets = Vec::new();
+    for segment in html.split("href=\"") {
+        let Some(href) = segment.split('"').next() else {
+            continue;
+        };
+        if let Some(filename) = href.strip_prefix(&prefix) {
+            let clean = filename.split(['?', '#']).next().unwrap_or(filename).trim();
+            if !clean.is_empty() && !clean.contains('/') && seen.insert(clean.to_owned()) {
+                assets.push(GithubAsset {
+                    name: clean.to_owned(),
+                    browser_download_url: format!("https://github.com{prefix}{clean}"),
+                    size: 0,
+                });
+            }
+        }
+    }
+    assets
+}
+
 fn select_asset_for_platform<'a>(
     assets: &'a [GithubAsset],
     platform_id: &str,
@@ -306,10 +404,10 @@ fn select_asset_for_platform<'a>(
     };
 
     for suffix in preferred_suffixes {
-        if let Some(asset) = assets
-            .iter()
-            .find(|a| a.name.to_lowercase().ends_with(suffix))
-        {
+        if let Some(asset) = assets.iter().find(|a| {
+            let lower = a.name.to_lowercase();
+            lower.ends_with(suffix) && !lower.contains("-debug-")
+        }) {
             return Some(asset);
         }
     }
@@ -346,4 +444,24 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_expanded_assets_and_skips_debug_pkg() {
+        let html = r#"
+          <a href="/Zatch07/photon/releases/download/v0.4.15/photon-bin-debug-0.4.15-1-x86_64.pkg.tar.zst">debug</a>
+          <a href="/Zatch07/photon/releases/download/v0.4.15/photon-bin-0.4.15-1-x86_64.pkg.tar.zst">arch</a>
+          <a href="/Zatch07/photon/releases/download/v0.4.15/Photon_0.4.15_aarch64.dmg">mac</a>
+        "#;
+        let assets = parse_expanded_assets_html(html, "v0.4.15");
+        assert_eq!(assets.len(), 3);
+        let arch = select_asset_for_platform(&assets, "cachyos").unwrap();
+        assert_eq!(arch.name, "photon-bin-0.4.15-1-x86_64.pkg.tar.zst");
+        let mac = select_asset_for_platform(&assets, "macos").unwrap();
+        assert_eq!(mac.name, "Photon_0.4.15_aarch64.dmg");
+    }
 }

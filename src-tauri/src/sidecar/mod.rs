@@ -117,6 +117,7 @@ impl SidecarManager {
         permissions: InputPermissions,
         streaming: &StreamingSettings,
         excluded_audio_apps: &[String],
+        macos_audio_mode: &str,
         gamepad_mode: &str,
         linux_capture: &str,
         host_encoder: &str,
@@ -230,8 +231,17 @@ impl SidecarManager {
                 )));
             }
 
-            // Apply per-app audio muting / PipeWire loopback now that a session is actually accepted.
-            let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps);
+            // Apply per-app audio muting / PipeWire loopback / macOS BlackHole 2ch (only if installed).
+            let virtual_sink = audio::apply_capture_exclusions(excluded_audio_apps, macos_audio_mode);
+            if cfg!(target_os = "macos")
+                && macos_audio_mode.trim().eq_ignore_ascii_case("blackhole")
+                && virtual_sink.is_none()
+            {
+                let _ = app.emit(
+                    "photon://sidecar-warning",
+                    "BlackHole 2ch is not installed — using the normal macOS system audio channel for this session.",
+                );
+            }
             let (conf_path, creds) = sunshine::prepare_sunshine_files(
                 &runtime_dir,
                 permissions,

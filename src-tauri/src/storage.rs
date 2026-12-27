@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS settings (
     close_to_tray         INTEGER NOT NULL DEFAULT 1,
     desktop_notifications INTEGER NOT NULL DEFAULT 1,
     client_video_codec    TEXT NOT NULL DEFAULT 'auto',
+    macos_audio_mode      TEXT NOT NULL DEFAULT 'normal',
     updated_at            TEXT NOT NULL
 );
 
@@ -187,6 +188,12 @@ impl Storage {
                 [],
             )?;
         }
+        if !set_cols.iter().any(|name| name == "macos_audio_mode") {
+            conn.execute(
+                "ALTER TABLE settings ADD COLUMN macos_audio_mode TEXT NOT NULL DEFAULT 'normal'",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -269,7 +276,7 @@ impl Storage {
     /// Returns full persisted application settings.
     pub fn get_settings(&self) -> AppResult<AppSettings> {
         let conn = self.lock_conn()?;
-        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, client_video_codec): (
+        let (username, custom_relay_url, bitrate_kbps, width, height, fps, mode_str, max_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, client_video_codec, macos_audio_mode): (
             String,
             Option<String>,
             u32,
@@ -285,8 +292,9 @@ impl Storage {
             i64,
             i64,
             String,
+            String,
         ) = conn.query_row(
-            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, client_video_codec
+            "SELECT username, custom_relay_url, bitrate_kbps, resolution_width, resolution_height, fps, default_mode, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, client_video_codec, macos_audio_mode
              FROM settings WHERE id = 1",
             [],
             |r| {
@@ -306,6 +314,7 @@ impl Storage {
                     r.get(12)?,
                     r.get(13)?,
                     r.get(14)?,
+                    r.get(15)?,
                 ))
             },
         )?;
@@ -334,6 +343,7 @@ impl Storage {
             close_to_tray: close_to_tray != 0,
             desktop_notifications: desktop_notifications != 0,
             client_video_codec: normalize_client_video_codec(&client_video_codec),
+            macos_audio_mode: normalize_macos_audio_mode(&macos_audio_mode),
         })
     }
 
@@ -377,6 +387,7 @@ impl Storage {
         let close_to_tray = if next.close_to_tray { 1i64 } else { 0i64 };
         let desktop_notifications = if next.desktop_notifications { 1i64 } else { 0i64 };
         let client_video_codec = normalize_client_video_codec(&next.client_video_codec);
+        let macos_audio_mode = normalize_macos_audio_mode(&next.macos_audio_mode);
         let now = Utc::now().to_rfc3339();
 
         let mut conn = self.lock_conn()?;
@@ -398,9 +409,10 @@ impl Storage {
                  close_to_tray = ?13,
                  desktop_notifications = ?14,
                  client_video_codec = ?15,
-                 updated_at = ?16
+                 macos_audio_mode = ?16,
+                 updated_at = ?17
              WHERE id = 1",
-            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, client_video_codec, now],
+            params![username, relay_url, bitrate, width, height, fps, mode_str, max_host_sessions, gamepad_mode, linux_capture, client_mouse_mode, host_encoder, close_to_tray, desktop_notifications, client_video_codec, macos_audio_mode, now],
         )?;
 
         tx.execute("DELETE FROM excluded_audio_apps", [])?;
@@ -1000,6 +1012,13 @@ fn normalize_client_video_codec(raw: &str) -> String {
         "hevc" | "h265" | "h.265" => "HEVC".to_owned(),
         "av1" => "AV1".to_owned(),
         _ => "auto".to_owned(),
+    }
+}
+
+fn normalize_macos_audio_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "blackhole" | "blackhole2ch" | "blackhole 2ch" => "blackhole".to_owned(),
+        _ => "normal".to_owned(),
     }
 }
 

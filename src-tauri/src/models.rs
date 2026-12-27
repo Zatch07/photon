@@ -216,6 +216,9 @@ pub struct AppSettings {
     /// Client Moonlight video codec preference: `"auto"`, `"H.264"`, `"HEVC"`, or `"AV1"`.
     #[serde(default = "default_client_video_codec")]
     pub client_video_codec: String,
+    /// macOS Host audio channel: `"normal"` (system audio tap) or `"blackhole"` (uses `BlackHole 2ch` if installed).
+    #[serde(default = "default_macos_audio_mode")]
+    pub macos_audio_mode: String,
 }
 
 fn default_gamepad_mode() -> String {
@@ -244,6 +247,10 @@ fn default_desktop_notifications() -> bool {
 
 fn default_client_video_codec() -> String {
     "auto".to_owned()
+}
+
+fn default_macos_audio_mode() -> String {
+    "normal".to_owned()
 }
 
 /// A running Linux PipeWire audio stream shown in Settings -> App Audio Muting.
