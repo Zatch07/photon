@@ -7,14 +7,14 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/Zatch07/photon?include_prereleases&style=flat-square&color=blue)](https://github.com/Zatch07/photon/releases)
 [![Downloads](https://img.shields.io/github/downloads/Zatch07/photon/total?style=flat-square&color=brightgreen)](https://github.com/Zatch07/photon/releases)
-[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey?style=flat-square)](https://github.com/Zatch07/photon/releases)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(beta)-lightgrey?style=flat-square)](https://github.com/Zatch07/photon/releases)
 [![Built with Rust & Tauri](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-orange?style=flat-square)](https://v2.tauri.app/)
 
 [Install](#install) • [How to Connect](#how-to-connect) • [Features](#features) • [Technical Details](#technical-details) • [Report a Bug](https://github.com/Zatch07/photon/issues)
 
 </div>
 
-> **Beta (`v0.4.16`):** Tested and working well on **Windows ↔ Windows** and **Windows ↔ CachyOS/Arch**. Other OS combinations need testing — if you hit a bug or test on another distro, [open an issue](https://github.com/Zatch07/photon/issues) or send a PR.
+> **Beta (`v0.4.16`):** Tested and working on **Windows ↔ Windows**, **Windows ↔ CachyOS/Arch**, and **Windows ↔ macOS (Apple Silicon, host mode)**. Other OS combinations need testing — if you hit a bug or test on another distro, [open an issue](https://github.com/Zatch07/photon/issues) or send a PR.
 
 <!-- TODO: Replace with a 10-15s GIF or screenshot of Photon connecting & streaming -->
 <!-- ![Photon Demo](assets/demo.gif) -->
@@ -66,7 +66,38 @@ Download the latest release for your OS from [**GitHub Releases**](https://githu
   sudo apt install ./Photon_*_amd64.deb
   ```
   *(Requires native Sunshine/Moonlight for now.)*
-* **macOS (Apple Silicon):** Open `Photon_*_aarch64.dmg`, drag **Photon** into **Applications**, then run `xattr -cr /Applications/Photon.app` once in Terminal (not Apple-notarized yet). Grant **Screen & System Audio Recording** and **Accessibility** *(renamed **Device Control and Data Access** on macOS 27.2.1)* for both Photon and `/opt/homebrew/bin/sunshine`, and install Sunshine/Moonlight via Homebrew. For stream-only Discord exclusion, install **BlackHole 2ch** and switch the macOS **Host Audio Channel** in Settings.
+* **macOS (Apple Silicon):** Follow the step-by-step guide below.
+
+### macOS Setup Guide (Easy Steps)
+
+1. **Install Photon**
+   Open `Photon_*_aarch64.dmg` and drag **Photon** into **Applications**.
+   *(If Finder won't let you drag it, open **Terminal** while the `.dmg` is mounted and run:)*
+   ```bash
+   cp -R "/Volumes/Photon/Photon.app" /Applications/
+   ```
+2. **Clear the "damaged" warning (one time per install)**
+   Because Photon isn't Apple-notarized yet, Chrome/Safari flags it. Open **Terminal** and run:
+   ```bash
+   xattr -cr /Applications/Photon.app
+   ```
+   *(If macOS still complains about the signature, also run `codesign --force --deep --sign - /Applications/Photon.app`.)*
+3. **Install Sunshine & Moonlight**
+   Launch **Photon** from Applications. When prompted, click **Install** (uses Homebrew: `sunshine` and `moonlight`).
+4. **Grant Permissions (required for Hosting)**
+   Open **System Settings → Privacy & Security**:
+   * **Screen & System Audio Recording** *(or **Screen Recording**)*: click **`+`** and add `/Applications/Photon.app` **and** `/opt/homebrew/bin/sunshine` (press `Cmd + Shift + G` to paste the path). Toggle both **ON**.
+   * **Device Control and Data Access** *(on macOS 27.2.1; called **Accessibility** on macOS 26 and earlier, or **System & App Protection Override** on 27.3+)*: add both `/Applications/Photon.app` and `/opt/homebrew/bin/sunshine` and toggle both **ON**.
+   * **Quit Photon completely (`Cmd + Q`)** and reopen it so macOS applies the changes.
+5. ***(Optional)* Mute Discord for the stream using BlackHole 2ch**
+   By default Photon uses macOS's **Normal** system audio channel (captures everything). To keep Discord out of the stream while still hearing your friends:
+   * Install **BlackHole 2ch** via Photon's prompt (or `brew install blackhole-2ch`).
+   * Open **Audio MIDI Setup** → click **`+`** → **Create Multi-Output Device** → check your **Headphones** first, then **BlackHole 2ch** (turn on *Drift Correction* for BlackHole 2ch).
+   * Set **System Settings → Sound → Output** to that **Multi-Output Device**.
+   * In **Discord → Voice & Video → Output Device**, pick your **real headphones** (not `Default`, not Multi-Output, not BlackHole 2ch).
+   * In Photon (**Settings → App Audio Muting** or the session request popup), switch **Host Audio Channel** to **BlackHole 2ch**, and allow **Microphone** permission once when asked.
+
+> **Updating on macOS:** Because builds aren't signed with a paid Apple Developer account yet, macOS resets permissions whenever you overwrite `Photon.app`. After updating, go back to Step 4, remove the old **Photon** entries with **`−`**, add the new `/Applications/Photon.app` with **`+`**, and restart Photon (`Cmd + Q`).
 
 ---
 
@@ -84,7 +115,7 @@ Download the latest release for your OS from [**GitHub Releases**](https://githu
 <details>
 <summary><strong>Click to view current beta limitations (v0.4.16)</strong></summary>
 
-* **macOS (Host & Client):** Builds in CI, not yet tested on a real Mac or Apple-notarized.
+* **macOS (Host & Client):** Hosting works from Apple Silicon Macs (tested with Windows client, `hevc_videotoolbox`, direct P2P). Not Apple-notarized yet (see the macOS setup guide above for `xattr` and permissions), virtual gamepads aren't available on stock Homebrew Sunshine, and BlackHole 2ch stream isolation requires the one-time Multi-Output Device setup. macOS Client mode still needs testing.
 * **Linux ↔ Linux & Ubuntu/Debian:** Only Windows ↔ Windows and Windows ↔ CachyOS/Arch have been thoroughly tested.
 * **Flatpak Sunshine/Moonlight:** Detected, but not auto-launched yet.
 * **Dual-GPU Linux laptops:** May need manual capture testing if you have both an iGPU and dGPU.
