@@ -14,7 +14,7 @@
 
 </div>
 
-> **Beta (`v0.4.15`):** Tested and working well on **Windows ↔ Windows** and **Windows ↔ CachyOS/Arch**. Other OS combinations need testing — if you hit a bug or test on another distro, [open an issue](https://github.com/Zatch07/photon/issues) or send a PR.
+> **Beta (`v0.4.16`):** Tested and working well on **Windows ↔ Windows** and **Windows ↔ CachyOS/Arch**. Other OS combinations need testing — if you hit a bug or test on another distro, [open an issue](https://github.com/Zatch07/photon/issues) or send a PR.
 
 <!-- TODO: Replace with a 10-15s GIF or screenshot of Photon connecting & streaming -->
 <!-- ![Photon Demo](assets/demo.gif) -->
@@ -82,7 +82,7 @@ Download the latest release for your OS from [**GitHub Releases**](https://githu
 ## Known Bugs & Limitations
 
 <details>
-<summary><strong>Click to view current beta limitations (v0.4.15)</strong></summary>
+<summary><strong>Click to view current beta limitations (v0.4.16)</strong></summary>
 
 * **macOS (Host & Client):** Builds in CI, not yet tested on a real Mac or Apple-notarized.
 * **Linux ↔ Linux & Ubuntu/Debian:** Only Windows ↔ Windows and Windows ↔ CachyOS/Arch have been thoroughly tested.
