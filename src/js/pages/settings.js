@@ -288,9 +288,9 @@ export function renderSettings(root, { rerender, updateTopbar }) {
           <p class="card-desc" style="margin-bottom: 0;">
             ${
               isWindows
-                ? "Select running apps to mute during Host sessions (automatically unmuted when the session ends). Note: Windows session muting silences the app locally too — no drivers or Admin needed."
+                ? "Track excluded apps. Note: Photon does not mute apps locally on Windows so you never lose Discord audio while hosting."
                 : isMac
-                  ? "Select running apps to exclude. Note: true per-app audio muting on macOS needs BlackHole 2ch or a future Core Audio Process Tap helper."
+                  ? "Select running apps to exclude. Note: macOS needs BlackHole 2ch or a native Core Audio Process Tap helper to mute a specific app."
                   : "Exclude voice apps (e.g. <code>discord-canary</code>) from Sunshine's <code>photon_capture</code> sink while a loopback keeps them playing on your headphones — zero echo for friends."
             }
           </p>
@@ -305,7 +305,19 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         ${
           isWindows
             ? `<strong>Windows note (stream-only audio):</strong> Photon no longer mutes apps locally on Windows (since Windows mute would silence Discord for you too). For true stream-only exclusion on Windows, route Discord/voice chat to your headphones directly and use a virtual audio device (like VB-Cable, SteelSeries Sonar, or VoiceMeeter) for game audio.`
-            : `<strong>Tip (Prevent Echo &amp; Missing Voice Audio):</strong>
+            : isMac
+              ? `<div>
+                   <strong>macOS note (BlackHole 2ch):</strong> macOS needs <strong>BlackHole 2ch</strong> or a native Core Audio Process Tap helper to mute a specific app (like Discord) for the stream.
+                   ${
+                     store.depStatus?.blackholeInstalled
+                       ? `<span class="badge badge-online" style="margin-left: 6px;">BlackHole 2ch installed</span>`
+                       : `<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;">
+                            <button id="settings-install-blackhole-btn" class="btn btn-primary btn-sm" type="button">Install BlackHole 2ch</button>
+                            <button id="settings-recheck-blackhole-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
+                          </div>`
+                   }
+                 </div>`
+              : `<strong>Tip (Prevent Echo &amp; Missing Voice Audio):</strong>
                In Discord, Vesktop, TeamSpeak, or other voice/streaming apps, set the app's
                <strong>Output Device</strong> directly to your actual headphones/speakers (instead of
                <code>Default</code>). That way, when Sunshine switches the system default output sink
@@ -527,6 +539,37 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     }
   });
 
+  root.querySelector("#settings-install-blackhole-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.installBlackhole2ch();
+      showToast("Opened Terminal to install BlackHole 2ch via Homebrew.", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#settings-recheck-blackhole-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.getDependencyStatus();
+      rerender();
+      if (store.depStatus?.blackholeInstalled) {
+        showToast("BlackHole 2ch detected!", "success");
+      } else {
+        showToast("BlackHole 2ch not detected yet. Finish installing in Terminal and click Re-check.");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   root.querySelector("#refresh-audio-btn")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     btn.classList.add("is-spinning");
@@ -534,7 +577,13 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     try {
       store.audioApps = await api.listAudioApps();
       rerender();
-      showToast("Refreshed PipeWire audio streams.");
+      showToast(
+        isWindows
+          ? "Refreshed Windows audio sessions."
+          : isMac
+            ? "Refreshed running macOS apps."
+            : "Refreshed PipeWire audio streams."
+      );
     } catch (err) {
       showToast(String(err), "error");
       btn.classList.remove("is-spinning");
@@ -548,7 +597,14 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     if (!appName) return;
     try {
       store.settings.excludedAudioApps = await api.setAudioAppExcluded(appName, true);
-      showToast(`Excluded "${appName}" from stream audio.`, "success");
+      showToast(
+        isLinux
+          ? `Excluded "${appName}" from stream audio.`
+          : isMac
+            ? `Saved "${appName}" — install BlackHole 2ch (not yet active without a Core Audio Process Tap).`
+            : `Saved "${appName}" — Windows stream-only mute needs a virtual audio cable.`,
+        isLinux ? "success" : undefined
+      );
       rerender();
     } catch (err) {
       showToast(String(err), "error");
@@ -561,7 +617,14 @@ export function renderSettings(root, { rerender, updateTopbar }) {
     if (!appName) return;
     try {
       store.settings.excludedAudioApps = await api.setAudioAppExcluded(appName, true);
-      showToast(`Excluded "${appName}" from capture.`, "success");
+      showToast(
+        isLinux
+          ? `Excluded "${appName}" from capture.`
+          : isMac
+            ? `Saved "${appName}" — install BlackHole 2ch (not yet active without a Core Audio Process Tap).`
+            : `Saved "${appName}" — Windows stream-only mute needs a virtual audio cable.`,
+        isLinux ? "success" : undefined
+      );
       rerender();
     } catch (err) {
       showToast(String(err), "error");
@@ -575,8 +638,12 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         store.settings.excludedAudioApps = await api.setAudioAppExcluded(appName, checkbox.checked);
         showToast(
           checkbox.checked
-            ? `Excluded "${appName}" from capture.`
-            : `Re-enabled "${appName}" in capture.`
+            ? isLinux
+              ? `Excluded "${appName}" from capture.`
+              : isMac
+                ? `Saved "${appName}" — install BlackHole 2ch (not yet active without a Core Audio Process Tap).`
+                : `Saved "${appName}" — Windows stream-only mute needs a virtual audio cable.`
+            : `Removed "${appName}" from exclusion list.`
         );
         rerender();
       } catch (err) {

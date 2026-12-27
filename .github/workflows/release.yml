@@ -123,7 +123,7 @@ jobs:
           body: |
             ### Installers (download for your OS)
             - **Windows:** `Photon_*_x64-setup.exe` *(NSIS installer — prompts to install Sunshine & Moonlight via winget)* or `.msi`
-            - **macOS (Apple Silicon):** `Photon_*_aarch64.dmg`
+            - **macOS (Apple Silicon):** `Photon_*_aarch64.dmg` *(drag to Applications, then run `xattr -cr /Applications/Photon.app` once — unsigned beta)*
             - **Ubuntu / Debian:** `Photon_*_amd64.deb` or `.AppImage`
             - **Arch Linux / CachyOS:** `photon-bin-*-x86_64.pkg.tar.zst` *(install with `sudo pacman -U photon-bin-*.pkg.tar.zst`)*
 

@@ -34,6 +34,13 @@ function latencyTier(ms) {
   return "high";
 }
 
+function isLikelyMacFriend(friend) {
+  if (!friend) return false;
+  if (friend.peerOs) return friend.peerOs === "macos";
+  const label = `${friend.remoteUsername || ""} ${friend.username || ""}`;
+  return /\bmac(book|mini|studio|pro)?\b/i.test(label);
+}
+
 function positionPillThumb(groupEl, instant = false) {
   if (!groupEl) return;
   const thumb = groupEl.querySelector(".pill-thumb");
@@ -304,6 +311,26 @@ export function renderDashboard(root, { navigate, rerender }) {
       `
       : "";
 
+  const isMacDep =
+    dep?.platformId === "macos" || /Mac/i.test(navigator.platform || navigator.userAgent || "");
+  const macBlackholeBanner =
+    isMacDep && !dep?.blackholeInstalled
+      ? `
+        <section class="card conflict-banner" role="alert">
+          <div class="conflict-banner-body">
+            <div class="conflict-banner-title">Install BlackHole 2ch for Per-App Audio Muting on macOS</div>
+            <p class="conflict-banner-desc">
+              macOS needs <strong>BlackHole 2ch</strong> or a native Core Audio Process Tap helper to mute a specific app (like Discord) during streams.
+            </p>
+          </div>
+          <div class="conflict-banner-actions" style="display: flex; gap: 8px;">
+            <button id="dash-blackhole-recheck-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
+            <button id="dash-install-blackhole-btn" class="btn btn-primary btn-sm" type="button">Install BlackHole 2ch</button>
+          </div>
+        </section>
+      `
+      : "";
+
   const anyLiveTunnel = sessions.some((s) => s.tunnelActive);
   const activeSessionBanner = hasAnySession
     ? `
@@ -504,6 +531,15 @@ export function renderDashboard(root, { navigate, rerender }) {
                   >
                     ${label}
                   </button>
+                  ${
+                    !isHost && isLikelyMacFriend(friend)
+                      ? `<div class="audio-tip-box" style="margin-top: 8px; margin-bottom: 0; font-size: 11.5px; line-height: 1.4;">
+                           <strong>macOS audio:</strong> macOS needs <strong>BlackHole 2ch</strong> or a native
+                           Core Audio Process Tap helper to mute a specific app (like Discord) for the stream.
+                           Ask your friend to install BlackHole 2ch in Settings → App Audio Muting.
+                         </div>`
+                      : ""
+                  }
                 </article>
               `;
             })
@@ -573,6 +609,7 @@ export function renderDashboard(root, { navigate, rerender }) {
     ${pendingBanner}
     ${conflictBanner}
     ${kmsBanner}
+    ${macBlackholeBanner}
     ${inputCheckMarkup({ mode: store.mode, session, sessions, maxHostSessions })}
     ${activeSessionBanner}
     ${friendsMarkup}
@@ -772,6 +809,37 @@ export function renderDashboard(root, { navigate, rerender }) {
     const text = input.value;
     input.value = "";
     await sendChatText(text);
+  });
+
+  root.querySelector("#dash-install-blackhole-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.installBlackhole2ch();
+      showToast("Opened Terminal to install BlackHole 2ch via Homebrew.", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#dash-blackhole-recheck-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.getDependencyStatus();
+      rerender();
+      if (store.depStatus?.blackholeInstalled) {
+        showToast("BlackHole 2ch detected!", "success");
+      } else {
+        showToast("BlackHole 2ch not detected yet. Finish installing in Terminal and click Re-check.");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   root.querySelector("#chat-paste-btn")?.addEventListener("click", async () => {

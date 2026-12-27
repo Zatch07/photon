@@ -41,6 +41,8 @@ pub struct PresenceUpdatePayload {
     pub username: Option<String>,
     pub last_seen_at: Option<String>,
     pub latency_ms: Option<u32>,
+    #[serde(default)]
+    pub peer_os: Option<String>,
 }
 
 /// In-memory live presence state for saved friends.
@@ -48,6 +50,7 @@ pub struct PresenceUpdatePayload {
 pub struct PresenceTracker {
     statuses: RwLock<HashMap<String, PresenceStatus>>,
     latencies: RwLock<HashMap<String, u32>>,
+    peer_oses: RwLock<HashMap<String, String>>,
 }
 
 impl PresenceTracker {
@@ -85,15 +88,32 @@ impl PresenceTracker {
         prev != Some(rtt_ms)
     }
 
+    pub async fn set_peer_os(&self, endpoint_id: &str, peer_os: Option<String>) -> bool {
+        let mut map = self.peer_oses.write().await;
+        match peer_os {
+            Some(os) if !os.is_empty() => {
+                let prev = map.insert(endpoint_id.to_owned(), os.clone());
+                prev.as_deref() != Some(os.as_str())
+            }
+            _ => false,
+        }
+    }
+
+    pub async fn peer_os_of(&self, endpoint_id: &str) -> Option<String> {
+        self.peer_oses.read().await.get(endpoint_id).cloned()
+    }
+
     pub async fn remove(&self, endpoint_id: &str) {
         self.statuses.write().await.remove(endpoint_id);
         self.latencies.write().await.remove(endpoint_id);
+        self.peer_oses.write().await.remove(endpoint_id);
     }
 
-    /// Applies live status dots and measured RTT onto a list of friends fetched from SQLite.
+    /// Applies live status dots, measured RTT, and peer OS onto a list of friends fetched from SQLite.
     pub async fn apply_to_friends(&self, mut friends: Vec<Friend>) -> Vec<Friend> {
         let map = self.statuses.read().await;
         let lat_map = self.latencies.read().await;
+        let os_map = self.peer_oses.read().await;
         for friend in &mut friends {
             friend.status = map
                 .get(&friend.endpoint_id)
@@ -104,6 +124,7 @@ impl PresenceTracker {
             } else {
                 None
             };
+            friend.peer_os = os_map.get(&friend.endpoint_id).cloned();
         }
         friends
     }
@@ -119,7 +140,7 @@ pub async fn ping_friend_latency(
 ) -> Option<u32> {
     let start = Instant::now();
     match ping_peer(endpoint, endpoint_id, PRESENCE_TIMEOUT).await {
-        Ok((remote_username, _mode)) => {
+        Ok((remote_username, _mode, peer_os)) => {
             let rtt_ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
             let now = Utc::now().to_rfc3339();
             let display_name = storage
@@ -129,6 +150,8 @@ pub async fn ping_friend_latency(
                 .unwrap_or(remote_username);
             let _ = presence.set_status(endpoint_id, PresenceStatus::Online).await;
             let _ = presence.set_latency(endpoint_id, rtt_ms).await;
+            let _ = presence.set_peer_os(endpoint_id, peer_os).await;
+            let resolved_os = presence.peer_os_of(endpoint_id).await;
             let _ = app.emit(
                 EVENT_PRESENCE_UPDATED,
                 PresenceUpdatePayload {
@@ -137,6 +160,7 @@ pub async fn ping_friend_latency(
                     username: Some(display_name),
                     last_seen_at: Some(now),
                     latency_ms: Some(rtt_ms),
+                    peer_os: resolved_os,
                 },
             );
             Some(rtt_ms)
@@ -155,6 +179,7 @@ pub async fn ping_friend_latency(
                         username: None,
                         last_seen_at: None,
                         latency_ms: None,
+                        peer_os: None,
                     },
                 );
             }
@@ -200,7 +225,7 @@ pub async fn sweep_presence(
         };
 
         match result {
-            Ok((remote_username, _mode)) => {
+            Ok((remote_username, _mode, peer_os)) => {
                 let now = Utc::now().to_rfc3339();
                 let display_name = storage
                     .touch_friend_last_seen(&endpoint_id, Some(&remote_username))
@@ -211,10 +236,12 @@ pub async fn sweep_presence(
                     .set_status(&endpoint_id, PresenceStatus::Online)
                     .await;
                 let lat_changed = presence.set_latency(&endpoint_id, rtt_ms).await;
+                let os_changed = presence.set_peer_os(&endpoint_id, peer_os).await;
                 if status_changed {
                     notify_friend_online(&app, &storage, &display_name);
                 }
-                if status_changed || lat_changed {
+                if status_changed || lat_changed || os_changed {
+                    let resolved_os = presence.peer_os_of(&endpoint_id).await;
                     let _ = app.emit(
                         EVENT_PRESENCE_UPDATED,
                         PresenceUpdatePayload {
@@ -223,6 +250,7 @@ pub async fn sweep_presence(
                             username: Some(display_name),
                             last_seen_at: Some(now),
                             latency_ms: Some(rtt_ms),
+                            peer_os: resolved_os,
                         },
                     );
                 }
@@ -241,6 +269,7 @@ pub async fn sweep_presence(
                             username: None,
                             last_seen_at: None,
                             latency_ms: None,
+                            peer_os: None,
                         },
                     );
                 }

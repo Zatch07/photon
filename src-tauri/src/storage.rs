@@ -962,6 +962,7 @@ fn row_to_friend(r: &rusqlite::Row<'_>) -> rusqlite::Result<Friend> {
             }),
             _ => None,
         },
+        peer_os: None,
     })
 }
 

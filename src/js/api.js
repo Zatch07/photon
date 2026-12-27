@@ -60,6 +60,7 @@ export const api = {
   getDependencyStatus: () => invoke("get_dependency_status"),
   installDependencies: () => invoke("install_dependencies"),
   grantSunshineKms: () => invoke("grant_sunshine_kms"),
+  installBlackhole2ch: () => invoke("install_blackhole_2ch"),
   checkPortConflict: () => invoke("check_port_conflict"),
   stopConflictingSunshine: () => invoke("stop_conflicting_sunshine"),
 

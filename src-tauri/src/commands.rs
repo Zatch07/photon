@@ -927,6 +927,13 @@ pub fn grant_sunshine_kms() -> AppResult<DependencyStatus> {
     }
 }
 
+/// On macOS, opens Terminal to install BlackHole 2ch via Homebrew for per-app audio routing.
+#[tauri::command]
+pub fn install_blackhole_2ch() -> AppResult<DependencyStatus> {
+    deps::launch_blackhole_installer()?;
+    Ok(deps::check_dependencies())
+}
+
 /// Checks GitHub Releases (`Zatch07/photon`) for a newer version.
 #[tauri::command]
 pub async fn check_for_updates() -> AppResult<UpdateCheckResult> {

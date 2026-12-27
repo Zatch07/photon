@@ -20,6 +20,9 @@ export function openSessionModal(prompt, onClose) {
   const locked = Boolean(prompt.permissionsLocked);
   const st = store.settings?.streaming || {};
   const presetText = `${st.resolution?.height || 1080}p · ${st.fps || 60} FPS · ${Math.round((st.bitrateKbps || 20000) / 1000)} Mbps`;
+  const isMac =
+    store.depStatus?.platformId === "macos" || /Mac/i.test(navigator.platform || navigator.userAgent || "");
+  const blackholeMissing = isMac && !store.depStatus?.blackholeInstalled;
 
   backdrop.innerHTML = `
     <div class="modal-card">
@@ -65,6 +68,25 @@ export function openSessionModal(prompt, onClose) {
         headphones/speakers (not <code>Default</code>) to avoid echo or missing voice chat while hosting.
       </div>
 
+      ${
+        isMac
+          ? `<div class="audio-tip-box" id="modal-mac-audio-box" style="margin-top: 10px; margin-bottom: 0;">
+               <div>
+                 <strong>macOS app muting:</strong> macOS needs <strong>BlackHole 2ch</strong> or a native
+                 Core Audio Process Tap helper to mute a specific app (like Discord) for the stream.
+               </div>
+               ${
+                 blackholeMissing
+                   ? `<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;">
+                        <button id="modal-install-blackhole-btn" class="btn btn-primary btn-sm" type="button">Install BlackHole 2ch</button>
+                        <button id="modal-recheck-blackhole-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
+                      </div>`
+                   : `<div class="list-item-sub" style="margin-top: 6px;">BlackHole 2ch detected.</div>`
+               }
+             </div>`
+          : ""
+      }
+
       <div class="modal-actions">
         <button id="session-decline-btn" class="btn btn-danger" type="button">Decline</button>
         <button id="session-accept-btn" class="btn btn-primary" type="button">Accept Session</button>
@@ -99,6 +121,38 @@ export function openSessionModal(prompt, onClose) {
   };
 
   let handled = false;
+
+  backdrop.querySelector("#modal-install-blackhole-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.installBlackhole2ch();
+      showToast("Opened Terminal to install BlackHole 2ch via Homebrew.", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  backdrop.querySelector("#modal-recheck-blackhole-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.getDependencyStatus();
+      const box = backdrop.querySelector("#modal-mac-audio-box");
+      if (store.depStatus?.blackholeInstalled && box) {
+        box.innerHTML = `<strong>macOS app muting:</strong> BlackHole 2ch detected.`;
+        showToast("BlackHole 2ch detected!", "success");
+      } else {
+        showToast("BlackHole 2ch not detected yet. Finish installing in Terminal and click Re-check.");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   declineBtn?.addEventListener("click", async () => {
     if (handled) return;

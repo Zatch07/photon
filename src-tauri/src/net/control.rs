@@ -208,6 +208,7 @@ impl ControlHandler {
                     .await
                 {
                     let latency_ms = self.presence.latency_of(&remote_str).await;
+                    let peer_os = self.presence.peer_os_of(&remote_str).await;
                     let _ = self.app.emit(
                         EVENT_PRESENCE_UPDATED,
                         PresenceUpdatePayload {
@@ -216,6 +217,7 @@ impl ControlHandler {
                             username: None,
                             last_seen_at: Some(now),
                             latency_ms,
+                            peer_os,
                         },
                     );
                 }
@@ -231,6 +233,7 @@ impl ControlHandler {
                     timestamp_ms,
                     username: my_username,
                     mode: my_mode,
+                    peer_os: Some(std::env::consts::OS.to_owned()),
                 }))
             }
 
@@ -239,6 +242,7 @@ impl ControlHandler {
                 endpoint_id,
                 username,
                 requester_mode,
+                peer_os: _,
             } => {
                 if !is_friend {
                     tracing::warn!(remote = %remote_str, "Dropping SessionRequest from non-friend");
@@ -605,17 +609,22 @@ pub async fn send_friend_accept(
     Ok(())
 }
 
-/// Sends a `PresencePing` and returns the peer's `(username, mode)` on `PresencePong`.
+/// Sends a `PresencePing` and returns the peer's `(username, mode, peer_os)` on `PresencePong`.
 pub async fn ping_peer(
     endpoint: &Endpoint,
     target_endpoint_id: &str,
     timeout: Duration,
-) -> AppResult<(String, AppMode)> {
+) -> AppResult<(String, AppMode, Option<String>)> {
     let msg = ControlMessage::PresencePing {
         timestamp_ms: Utc::now().timestamp_millis(),
     };
     match send_control_message(endpoint, target_endpoint_id, &msg, timeout).await? {
-        ControlMessage::PresencePong { username, mode, .. } => Ok((username, mode)),
+        ControlMessage::PresencePong {
+            username,
+            mode,
+            peer_os,
+            ..
+        } => Ok((username, mode, peer_os)),
         other => Err(AppError::Internal(format!(
             "Unexpected presence response: {other:?}"
         ))),
@@ -636,6 +645,7 @@ pub async fn send_session_request(
         endpoint_id: my_endpoint_id.to_owned(),
         username: my_username.to_owned(),
         requester_mode,
+        peer_os: Some(std::env::consts::OS.to_owned()),
     };
     match send_control_message(
         endpoint,

@@ -206,6 +206,11 @@ async function subscribeBackendEvents() {
       } else if (payload.status === "offline") {
         friend.latencyMs = null;
       }
+      if (payload.peerOs) {
+        friend.peerOs = payload.peerOs;
+      } else if (payload.status === "offline") {
+        friend.peerOs = null;
+      }
       if (store.route === "dashboard") {
         renderCurrentPage(false);
       }

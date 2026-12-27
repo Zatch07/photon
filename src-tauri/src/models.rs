@@ -52,6 +52,9 @@ pub struct Friend {
     /// Optional per-friend streaming quality override (falls back to global `settings.streaming`).
     #[serde(default)]
     pub streaming_profile: Option<StreamingSettings>,
+    /// Remote peer's OS reported via `PresencePong` (e.g. `"windows"`, `"linux"`, `"macos"`).
+    #[serde(default)]
+    pub peer_os: Option<String>,
 }
 
 /// Direction of a pending friend request.
@@ -344,6 +347,8 @@ pub struct DependencyStatus {
     pub gamepad_detail: String,
     #[serde(default)]
     pub sunshine_kms_ready: bool,
+    #[serde(default)]
+    pub blackhole_installed: bool,
     #[serde(default)]
     pub recommended_linux_capture: Option<String>,
     #[serde(default)]

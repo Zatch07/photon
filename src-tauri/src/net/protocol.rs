@@ -27,12 +27,16 @@ pub enum ControlMessage {
         timestamp_ms: i64,
         username: String,
         mode: AppMode,
+        #[serde(default)]
+        peer_os: Option<String>,
     },
     SessionRequest {
         session_id: String,
         endpoint_id: String,
         username: String,
         requester_mode: AppMode,
+        #[serde(default)]
+        peer_os: Option<String>,
     },
     SessionResponse(SessionResponse),
     SessionEnd {

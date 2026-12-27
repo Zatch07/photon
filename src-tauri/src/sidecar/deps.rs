@@ -82,6 +82,7 @@ pub fn check_dependencies() -> DependencyStatus {
         need_gamepad,
     );
     let sunshine_kms_ready = check_sunshine_kms_cap(sunshine.as_deref());
+    let blackhole_installed = check_blackhole_2ch_installed();
     let (recommended_linux_capture, recommended_linux_capture_reason) =
         detect_recommended_linux_capture(sunshine.as_deref());
     let auto_install_supported = !install_command.is_empty();
@@ -96,6 +97,7 @@ pub fn check_dependencies() -> DependencyStatus {
         gamepad_label,
         gamepad_detail,
         sunshine_kms_ready,
+        blackhole_installed,
         recommended_linux_capture,
         recommended_linux_capture_reason,
         platform_id,
@@ -250,6 +252,48 @@ pub fn detect_recommended_linux_encoder() -> Option<&'static str> {
     #[cfg(not(target_os = "linux"))]
     {
         None
+    }
+}
+
+/// Checks whether BlackHole 2ch is installed on macOS (for per-app stream audio routing).
+/// Always returns `true` on Windows/Linux where BlackHole does not apply.
+pub fn check_blackhole_2ch_installed() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver").exists() {
+            return true;
+        }
+        std::process::Command::new("brew")
+            .args(["list", "--cask", "blackhole-2ch"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Opens macOS Terminal to install BlackHole 2ch via Homebrew.
+pub fn launch_blackhole_installer() -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        if check_blackhole_2ch_installed() {
+            return Ok(());
+        }
+        let osa = "tell application \"Terminal\" to do script \"brew install blackhole-2ch; echo; echo 'Done! Restart CoreAudio (or reboot your Mac), then return to Photon and click Re-check.'\"";
+        std::process::Command::new("osascript")
+            .args(["-e", osa])
+            .spawn()
+            .map_err(|e| AppError::Internal(format!("Failed to launch Terminal for BlackHole 2ch: {e}")))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
     }
 }
 

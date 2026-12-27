@@ -154,6 +154,7 @@ pub fn run() {
             commands::get_dependency_status,
             commands::install_dependencies,
             commands::grant_sunshine_kms,
+            commands::install_blackhole_2ch,
             commands::check_port_conflict,
             commands::stop_conflicting_sunshine,
             commands::check_for_updates,
