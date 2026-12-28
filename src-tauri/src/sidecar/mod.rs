@@ -198,6 +198,7 @@ impl SidecarManager {
                 permissions,
                 streaming,
                 None,
+                None,
                 gamepad_mode,
                 effective_capture,
                 effective_encoder,
@@ -242,11 +243,20 @@ impl SidecarManager {
                     "BlackHole 2ch is not installed — using the normal macOS system audio channel for this session.",
                 );
             }
+            let excluded_audio_pid = audio::resolve_windows_excluded_pid(excluded_audio_apps);
+            if let Some(pid) = excluded_audio_pid {
+                tracing::info!(
+                    pid,
+                    excluded = ?excluded_audio_apps,
+                    "Writing excluded_audio_pid for Windows WASAPI Process Loopback (requires patched Sunshine build)"
+                );
+            }
             let (conf_path, creds) = sunshine::prepare_sunshine_files(
                 &runtime_dir,
                 permissions,
                 streaming,
                 virtual_sink.as_deref(),
+                excluded_audio_pid,
                 gamepad_mode,
                 effective_capture,
                 effective_encoder,

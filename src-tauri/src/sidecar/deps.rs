@@ -11,6 +11,11 @@ use crate::models::DependencyStatus;
 /// rather than a CI/dev placeholder stub (~140 KiB on Windows).
 pub const MIN_REAL_BINARY_BYTES: u64 = 1_048_576;
 
+/// Direct download URL for the patched Windows Sunshine installer (adds `excluded_audio_pid`
+/// WASAPI Process Loopback support for zero-driver per-app stream audio muting).
+pub const PATCHED_SUNSHINE_INSTALLER_URL: &str =
+    "https://github.com/Zatch07/patched-Sunshine-for-windows/releases/download/photon-win-latest/Sunshine-Windows-installer.exe";
+
 /// Locates a real `sunshine` executable on the host system.
 pub fn find_sunshine() -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) {
@@ -83,6 +88,7 @@ pub fn check_dependencies() -> DependencyStatus {
     );
     let sunshine_kms_ready = check_sunshine_kms_cap(sunshine.as_deref());
     let blackhole_installed = check_blackhole_2ch_installed();
+    let sunshine_patched_audio = check_sunshine_has_process_loopback(sunshine.as_deref());
     let (recommended_linux_capture, recommended_linux_capture_reason) =
         detect_recommended_linux_capture(sunshine.as_deref());
     let auto_install_supported = !install_command.is_empty();
@@ -98,6 +104,7 @@ pub fn check_dependencies() -> DependencyStatus {
         gamepad_detail,
         sunshine_kms_ready,
         blackhole_installed,
+        sunshine_patched_audio,
         recommended_linux_capture,
         recommended_linux_capture_reason,
         platform_id,
@@ -252,6 +259,92 @@ pub fn detect_recommended_linux_encoder() -> Option<&'static str> {
     #[cfg(not(target_os = "linux"))]
     {
         None
+    }
+}
+
+/// Checks whether the installed Windows `sunshine.exe` includes Photon's
+/// `excluded_audio_pid` WASAPI Process Loopback patch.
+/// Always returns `true` on Linux/macOS where the Windows patch does not apply.
+pub fn check_sunshine_has_process_loopback(sunshine_path: Option<&Path>) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let Some(path) = sunshine_path else {
+            return false;
+        };
+        const NEEDLE: &[u8] = b"excluded_audio_pid";
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return false;
+        };
+        use std::io::Read;
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut carry = Vec::new();
+        while let Ok(n) = file.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let mut window = Vec::with_capacity(carry.len() + n);
+            window.extend_from_slice(&carry);
+            window.extend_from_slice(&buf[..n]);
+            if window.windows(NEEDLE.len()).any(|w| w == NEEDLE) {
+                return true;
+            }
+            let keep = NEEDLE.len().saturating_sub(1).min(window.len());
+            carry.clear();
+            carry.extend_from_slice(&window[window.len() - keep..]);
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = sunshine_path;
+        true
+    }
+}
+
+/// On Windows, opens a visible PowerShell window that stops/uninstalls any existing
+/// standalone Sunshine, downloads the forked Sunshine installer (`excluded_audio_pid`
+/// WASAPI Process Loopback), and launches it.
+pub fn launch_patched_sunshine_installer() -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "$Host.UI.RawUI.WindowTitle = 'Photon — Forked Sunshine Installer'; \
+             $ErrorActionPreference = 'Continue'; \
+             Write-Host 'Stopping any running Sunshine service...' -ForegroundColor Cyan; \
+             Stop-Service SunshineService -Force -ErrorAction SilentlyContinue; \
+             sc.exe stop SunshineService | Out-Null; \
+             taskkill /F /IM sunshine.exe 2>$null | Out-Null; \
+             $roots = @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'); \
+             $found = Get-ItemProperty $roots -ErrorAction SilentlyContinue | Where-Object {{ $_.DisplayName -match '^Sunshine' }}; \
+             foreach ($app in $found) {{ \
+               Write-Host ('Uninstalling existing ' + $app.DisplayName + '...') -ForegroundColor Yellow; \
+               $u = $app.UninstallString; \
+               if ($u -match '\\{{[0-9A-Fa-f-]+\\}}') {{ Start-Process msiexec.exe -ArgumentList ('/x ' + $matches[0] + ' /qn /norestart') -Wait }} \
+               elseif ($u) {{ $exe = $u.Trim('\"'); if ($exe -match 'unins.*\\.exe') {{ Start-Process $exe -ArgumentList '/VERYSILENT /NORESTART' -Wait }} else {{ Start-Process cmd.exe -ArgumentList ('/c ' + $u) -Wait }} }} \
+             }}; \
+             $out = Join-Path $env:TEMP 'Sunshine-Windows-installer.exe'; \
+             Write-Host 'Downloading forked Sunshine (WASAPI Process Loopback)...' -ForegroundColor Cyan; \
+             try {{ \
+               Invoke-WebRequest -Uri '{PATCHED_SUNSHINE_INSTALLER_URL}' -OutFile $out -UseBasicParsing; \
+               Write-Host 'Launching forked Sunshine installer...' -ForegroundColor Green; \
+               Start-Process $out -Wait; \
+               Write-Host ''; \
+               Write-Host 'Done! Return to Photon and click Re-check.' -ForegroundColor Green; \
+             }} catch {{ \
+               Write-Host ('Could not download forked Sunshine: ' + $_.Exception.Message) -ForegroundColor Red; \
+               Write-Host 'If the GitHub Action on Zatch07/patched-Sunshine-for-windows is still building, wait for it to finish and try again.' -ForegroundColor Yellow; \
+             }}; \
+             Pause"
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoExit", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .spawn()
+            .map_err(|e| AppError::Internal(format!("Failed to launch PowerShell: {e}")))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(())
     }
 }
 

@@ -357,6 +357,8 @@ pub struct DependencyStatus {
     #[serde(default)]
     pub blackhole_installed: bool,
     #[serde(default)]
+    pub sunshine_patched_audio: bool,
+    #[serde(default)]
     pub recommended_linux_capture: Option<String>,
     #[serde(default)]
     pub recommended_linux_capture_reason: Option<String>,

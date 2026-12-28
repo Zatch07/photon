@@ -936,6 +936,14 @@ pub fn install_blackhole_2ch() -> AppResult<DependencyStatus> {
     Ok(deps::check_dependencies())
 }
 
+/// On Windows, opens PowerShell to uninstall any previous Sunshine and install the forked
+/// Sunshine build with `excluded_audio_pid` WASAPI Process Loopback support.
+#[tauri::command]
+pub fn install_patched_sunshine() -> AppResult<DependencyStatus> {
+    deps::launch_patched_sunshine_installer()?;
+    Ok(deps::check_dependencies())
+}
+
 /// Checks GitHub Releases (`Zatch07/photon`) for a newer version.
 #[tauri::command]
 pub async fn check_for_updates() -> AppResult<UpdateCheckResult> {

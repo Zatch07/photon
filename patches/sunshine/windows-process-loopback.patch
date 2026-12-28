@@ -1,0 +1,219 @@
+diff --git a/src/config.cpp b/src/config.cpp
+index 4dbac9c..2afd78b 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -808,6 +808,7 @@ namespace config {
+     true,  // stream audio
+     true,  // install_steam_drivers
+     false,  // external_audio
++    0,  // excluded_audio_pid
+   };
+ 
+   /**
+@@ -1880,6 +1881,7 @@ namespace config {
+     bool_f(vars, "stream_audio", audio.stream);
+     bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
+     bool_f(vars, "external_audio", audio.external_audio);
++    int_f(vars, "excluded_audio_pid", audio.excluded_audio_pid);
+ 
+     string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
+ 
+diff --git a/src/config.h b/src/config.h
+index 5109ab8..a7a9adf 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -247,6 +247,7 @@ namespace config {
+     bool stream;  ///< Enable audio streaming to clients
+     bool install_steam_drivers;  ///< Install Steam audio drivers for enhanced compatibility
+     bool external_audio;  ///< Windows capture-only mode; an external router owns endpoint defaults and formats.
++    int excluded_audio_pid;  ///< Windows WASAPI Process Loopback root PID to exclude from capture (0 = disabled).
+   };
+ 
+   /**
+diff --git a/src/platform/windows/audio.cpp b/src/platform/windows/audio.cpp
+index e42f7ea..fc87674 100644
+--- a/src/platform/windows/audio.cpp
++++ b/src/platform/windows/audio.cpp
+@@ -7,6 +7,7 @@
+ // standard includes
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <chrono>
+ #include <format>
+ #include <functional>
+@@ -16,6 +17,7 @@
+ 
+ // platform includes
+ #include <Audioclient.h>
++#include <audioclientactivationparams.h>
+ #include <avrt.h>
+ #include <mmdeviceapi.h>
+ #include <newdev.h>
+@@ -416,6 +418,132 @@ namespace platf::audio {
+     return audio_client;
+   }
+ 
++  /**
++   * @brief Plain COM completion handler for ActivateAudioInterfaceAsync (no WRL required).
++   * Implements IAgileObject so Windows can invoke ActivateCompleted from a worker thread.
++   */
++  class process_loopback_completion_t final: public IActivateAudioInterfaceCompletionHandler, public IAgileObject {
++  public:
++    explicit process_loopback_completion_t(HANDLE done_event):
++        done_event(done_event) {}
++
++    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
++      if (!ppv) {
++        return E_POINTER;
++      }
++      if (riid == __uuidof(IUnknown) || riid == __uuidof(IActivateAudioInterfaceCompletionHandler)) {
++        *ppv = static_cast<IActivateAudioInterfaceCompletionHandler *>(this);
++      } else if (riid == __uuidof(IAgileObject)) {
++        *ppv = static_cast<IAgileObject *>(this);
++      } else {
++        *ppv = nullptr;
++        return E_NOINTERFACE;
++      }
++      AddRef();
++      return S_OK;
++    }
++
++    ULONG STDMETHODCALLTYPE AddRef() override {
++      return ref_count.fetch_add(1, std::memory_order_relaxed) + 1;
++    }
++
++    ULONG STDMETHODCALLTYPE Release() override {
++      auto count = ref_count.fetch_sub(1, std::memory_order_acq_rel) - 1;
++      if (count == 0) {
++        delete this;
++      }
++      return count;
++    }
++
++    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation *) override {
++      SetEvent(done_event);
++      return S_OK;
++    }
++
++  private:
++    std::atomic<ULONG> ref_count {1};
++    HANDLE done_event;
++  };
++
++  /**
++   * @brief Create a Windows 10 2004+ / Windows 11 WASAPI Process Loopback client that
++   * captures all system audio except the target PID tree (zero virtual audio drivers).
++   */
++  audio_client_t make_process_loopback_audio_client(DWORD excluded_pid, const format_t &format) {
++    handle_t done_event {CreateEventA(nullptr, FALSE, FALSE, nullptr)};
++    if (!done_event) {
++      BOOST_LOG(warning) << "Process Loopback: failed to create completion event"sv;
++      return nullptr;
++    }
++
++    AUDIOCLIENT_ACTIVATION_PARAMS params {};
++    params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
++    params.ProcessLoopbackParams.TargetProcessId = excluded_pid;
++    params.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
++
++    PROPVARIANT activate_params {};
++    activate_params.vt = VT_BLOB;
++    activate_params.blob.cbSize = sizeof(params);
++    activate_params.blob.pBlobData = reinterpret_cast<BYTE *>(&params);
++
++    auto *raw_handler = new process_loopback_completion_t(done_event.get());
++    util::safe_ptr<IActivateAudioInterfaceAsyncOperation, &Release<IActivateAudioInterfaceAsyncOperation>> async_op;
++    HRESULT hr = ActivateAudioInterfaceAsync(
++      VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
++      __uuidof(IAudioClient),
++      &activate_params,
++      raw_handler,
++      &async_op
++    );
++    raw_handler->Release();
++    if (FAILED(hr)) {
++      BOOST_LOG(warning) << "Process Loopback ActivateAudioInterfaceAsync failed: [0x"sv << util::hex(hr).to_string_view() << ']';
++      return nullptr;
++    }
++
++    if (WaitForSingleObject(done_event.get(), 5000) != WAIT_OBJECT_0) {
++      BOOST_LOG(warning) << "Process Loopback activation timed out for PID ["sv << excluded_pid << ']';
++      return nullptr;
++    }
++
++    HRESULT activate_hr = E_FAIL;
++    util::safe_ptr<IUnknown, &Release<IUnknown>> unknown_client;
++    hr = async_op->GetActivateResult(&activate_hr, &unknown_client);
++    if (FAILED(hr) || FAILED(activate_hr) || !unknown_client) {
++      BOOST_LOG(warning) << "Process Loopback GetActivateResult failed: [0x"sv << util::hex(FAILED(hr) ? hr : activate_hr).to_string_view() << ']';
++      return nullptr;
++    }
++
++    audio_client_t audio_client;
++    hr = unknown_client->QueryInterface(IID_IAudioClient, reinterpret_cast<void **>(&audio_client));
++    if (FAILED(hr) || !audio_client) {
++      BOOST_LOG(warning) << "Process Loopback QueryInterface(IAudioClient) failed: [0x"sv << util::hex(hr).to_string_view() << ']';
++      return nullptr;
++    }
++
++    // Process Loopback clients do not support GetMixFormat(); initialize 48 kHz float32 directly.
++    WAVEFORMATEXTENSIBLE capture_waveformat =
++      create_waveformat(sample_format_e::f32, format.channel_count, format.capture_waveformat_channel_mask);
++
++    hr = audio_client->Initialize(
++      AUDCLNT_SHAREMODE_SHARED,
++      AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
++        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
++      0,
++      0,
++      reinterpret_cast<LPWAVEFORMATEX>(&capture_waveformat),
++      nullptr
++    );
++    if (FAILED(hr)) {
++      BOOST_LOG(warning) << "Process Loopback Initialize failed for ["sv << format.name << "]: [0x"sv << util::hex(hr).to_string_view() << ']';
++      return nullptr;
++    }
++
++    BOOST_LOG(info) << "Using WASAPI Process Loopback excluding PID tree ["sv << excluded_pid << "] with format "sv
++                    << logging::bracket(waveformat_to_pretty_string(capture_waveformat));
++    return audio_client;
++  }
++
+   /**
+    * @brief Query the default Windows render endpoint.
+    *
+@@ -674,7 +802,20 @@ namespace platf::audio {
+         }
+ 
+         BOOST_LOG(debug) << "Trying audio format ["sv << format.name << ']';
+-        audio_client = make_audio_client(device, format);
++        if (config::audio.excluded_audio_pid > 0 && follows_default_device) {
++          audio_client = make_process_loopback_audio_client(
++            static_cast<DWORD>(config::audio.excluded_audio_pid),
++            format
++          );
++          if (audio_client) {
++            follows_default_device = false;
++          } else {
++            BOOST_LOG(warning) << "Falling back to standard WASAPI loopback (Process Loopback unavailable)"sv;
++          }
++        }
++        if (!audio_client) {
++          audio_client = make_audio_client(device, format);
++        }
+ 
+         if (audio_client) {
+           BOOST_LOG(debug) << "Found audio format ["sv << format.name << ']';
+@@ -689,7 +830,10 @@ namespace platf::audio {
+       }
+ 
+       REFERENCE_TIME default_latency;
+-      audio_client->GetDevicePeriod(&default_latency, nullptr);
++      if (FAILED(audio_client->GetDevicePeriod(&default_latency, nullptr)) || default_latency <= 0) {
++        // Process Loopback clients may return E_NOTIMPL / 0; default to 10 ms.
++        default_latency = 100000;
++      }
+       default_latency_ms = device_period_to_ms(default_latency);
+       continuous_audio = continuous;
+       start_silence_pacer(sample_rate, frame_size);

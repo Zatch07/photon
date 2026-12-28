@@ -1,14 +1,18 @@
-; Photon NSIS Post-Install Hook
-; Checks whether Sunshine, Moonlight, and ViGEmBus (Host virtual gamepad driver)
-; are installed and prompts the user to install any missing component via winget.
+; Photon NSIS Post-Install Hook (Windows)
+; - Checks if any previous standalone Sunshine is installed (Program Files + Registry).
+; - Prompts the user with the exact choice to install the forked (patched) Sunshine
+;   for per-app audio muting (WASAPI Process Loopback), uninstalling any older copy first.
+; - Always checks Moonlight and ViGEmBus (Host virtual gamepad driver) for missing installs.
 
 !macro NSIS_HOOK_POSTINSTALL
   Var /GLOBAL NeedSunshine
   Var /GLOBAL NeedMoonlight
   Var /GLOBAL NeedGamepad
+  Var /GLOBAL WantPatchedSunshine
   StrCpy $NeedSunshine "1"
   StrCpy $NeedMoonlight "1"
   StrCpy $NeedGamepad "1"
+  StrCpy $WantPatchedSunshine "0"
 
   IfFileExists "$PROGRAMFILES64\Sunshine\sunshine.exe" 0 +2
     StrCpy $NeedSunshine "0"
@@ -27,10 +31,27 @@
   IfFileExists "$PROGRAMFILES64\Nefarius Software Solutions\ViGEm Bus Driver\*.*" 0 +2
     StrCpy $NeedGamepad "0"
 
+  ; Ask about forked (patched) Sunshine for Windows per-app audio muting.
+  StrCmp $NeedSunshine "0" 0 photon_ask_fork_missing
+  MessageBox MB_YESNO|MB_ICONQUESTION \
+    "A previous version of Sunshine is already installed on this PC.$\r$\n$\r$\nIf you want specific app mute toggle to work in Photon, click Yes — the older Sunshine will be uninstalled and the forked version of Sunshine will be installed.$\r$\n$\r$\nIf you click No, Photon will continue the setup process normally." \
+    IDYES photon_do_fork_install IDNO photon_check_other_deps
+
+  photon_ask_fork_missing:
+  MessageBox MB_YESNO|MB_ICONQUESTION \
+    "If you want specific app mute toggle to work in Photon, click Yes to install the forked version of Sunshine.$\r$\n$\r$\nIf you click No, Photon will continue the setup process normally." \
+    IDYES photon_do_fork_install IDNO photon_check_other_deps
+
+  photon_do_fork_install:
+  StrCpy $WantPatchedSunshine "1"
+  StrCpy $NeedSunshine "0"
+  ExecWait 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$ErrorActionPreference=''Continue''; Write-Host ''Stopping any running Sunshine service...'' -ForegroundColor Cyan; Stop-Service SunshineService -Force -ErrorAction SilentlyContinue; sc.exe stop SunshineService | Out-Null; taskkill /F /IM sunshine.exe 2>$$null | Out-Null; $$roots=@(''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'',''HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'',''HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*''); $$found=Get-ItemProperty $$roots -ErrorAction SilentlyContinue | Where-Object { $$_.DisplayName -match ''^Sunshine'' }; foreach($$app in $$found){ Write-Host (''Uninstalling existing '' + $$app.DisplayName + ''...'') -ForegroundColor Yellow; $$u=$$app.UninstallString; if($$u -match ''\{[0-9A-Fa-f-]+\}''){ Start-Process msiexec.exe -ArgumentList (''/x '' + $$matches[0] + '' /qn /norestart'') -Wait } elseif($$u){ $$exe=$$u.Trim([char]34); if($$exe -match ''unins.*\.exe''){ Start-Process $$exe -ArgumentList ''/VERYSILENT /NORESTART'' -Wait } else { Start-Process cmd.exe -ArgumentList (''/c '' + $$u) -Wait } } }; $$url=''https://github.com/Zatch07/patched-Sunshine-for-windows/releases/download/photon-win-latest/Sunshine-Windows-installer.exe''; $$out=Join-Path $$env:TEMP ''Sunshine-Windows-installer.exe''; Write-Host ''Downloading forked Sunshine (WASAPI Process Loopback)...'' -ForegroundColor Cyan; try { Invoke-WebRequest -Uri $$url -OutFile $$out -UseBasicParsing; Write-Host ''Launching forked Sunshine installer...'' -ForegroundColor Green; Start-Process $$out -Wait } catch { Write-Host (''Could not download forked Sunshine yet: '' + $$_.Exception.Message) -ForegroundColor Red; Pause }"'
+
+  photon_check_other_deps:
   StrCmp "$NeedSunshine$NeedMoonlight$NeedGamepad" "000" photon_deps_done
 
   MessageBox MB_YESNO|MB_ICONQUESTION \
-    "Photon uses Sunshine (Host), Moonlight (Client), and ViGEmBus (Host virtual gamepad driver).$\r$\n$\r$\nOne or more were not detected. Install the missing components automatically via winget now?" \
+    "Photon uses Sunshine (Host), Moonlight (Client), and ViGEmBus (Host virtual gamepad driver).$\r$\n$\r$\nOne or more missing components were detected. Install them automatically via winget now?" \
     IDNO photon_deps_done
 
   StrCmp $NeedSunshine "1" 0 +2

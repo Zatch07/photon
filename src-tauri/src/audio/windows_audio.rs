@@ -18,6 +18,9 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
     COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -106,6 +109,69 @@ pub fn list_sessions(excluded_apps: &[String]) -> Vec<AudioAppStream> {
 
     streams.sort_by_key(|a| a.name.to_lowercase());
     streams
+}
+
+/// Finds the top-level (root) PID for the first running Windows process matching `excluded_apps`.
+/// Walking up `parent_pid` ensures `PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE` catches
+/// multi-process apps like Discord/Vesktop/Chrome instead of only a child audio helper.
+pub fn find_excluded_root_pid(excluded_apps: &[String]) -> Option<u32> {
+    if excluded_apps.is_empty() {
+        return None;
+    }
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let mut entries = std::collections::HashMap::<u32, (u32, String)>::new();
+    let mut pe = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+
+    if unsafe { Process32FirstW(snapshot, &mut pe) }.is_ok() {
+        loop {
+            let end = pe
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(pe.szExeFile.len());
+            let exe = String::from_utf16_lossy(&pe.szExeFile[..end]);
+            entries.insert(pe.th32ProcessID, (pe.th32ParentProcessID, exe));
+            if unsafe { Process32NextW(snapshot, &mut pe) }.is_err() {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(snapshot) };
+
+    let current_pid = std::process::id();
+    let mut matches: Vec<(u32, String)> = entries
+        .iter()
+        .filter(|(&pid, (_, exe))| {
+            pid != 0 && pid != current_pid && is_excluded(exe, Some(exe), excluded_apps)
+        })
+        .map(|(&pid, (_, exe))| (pid, exe.to_lowercase()))
+        .collect();
+    matches.sort_by_key(|(pid, _)| *pid);
+
+    let (start_pid, exe_lower) = matches.into_iter().next()?;
+    let mut cur = start_pid;
+    let mut visited = HashSet::new();
+    while visited.insert(cur) {
+        let Some(&(parent_pid, _)) = entries.get(&cur) else {
+            break;
+        };
+        if parent_pid == 0 || parent_pid == cur {
+            break;
+        }
+        let Some((_, ref p_name)) = entries.get(&parent_pid) else {
+            break;
+        };
+        if p_name.eq_ignore_ascii_case(&exe_lower) {
+            cur = parent_pid;
+        } else {
+            break;
+        }
+    }
+    Some(cur)
 }
 
 /// Mutes active Windows audio sessions matching `excluded_apps`.

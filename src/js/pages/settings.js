@@ -304,7 +304,20 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       <div class="audio-tip-box">
         ${
           isWindows
-            ? `<strong>Windows note (stream-only audio):</strong> Photon no longer mutes apps locally on Windows (since Windows mute would silence Discord for you too). For true stream-only exclusion on Windows, route Discord/voice chat to your headphones directly and use a virtual audio device (like VB-Cable, SteelSeries Sonar, or VoiceMeeter) for game audio.`
+            ? `<div>
+                 <strong>Windows note (WASAPI Process Loopback):</strong> Photon passes the top-level PID (<code>excluded_audio_pid</code>) of the first checked app (e.g. Discord) to Sunshine so it can exclude that app tree with zero virtual drivers.
+                 ${
+                   store.depStatus?.sunshinePatchedAudio
+                     ? `<span class="badge badge-online" style="margin-left: 6px;">Forked Sunshine ready</span>`
+                     : `<div style="margin-top: 6px;">
+                          If you want specific app mute toggle to work in Photon, click below to uninstall any previous Sunshine and install the forked version (<code>Zatch07/patched-Sunshine-for-windows</code>).
+                        </div>
+                        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;">
+                          <button id="settings-install-patched-sunshine-btn" class="btn btn-primary btn-sm" type="button">Install Forked Sunshine</button>
+                          <button id="settings-recheck-patched-sunshine-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
+                        </div>`
+                 }
+               </div>`
             : isMac
               ? `<div>
                    <div class="form-row" style="align-items: center; gap: 10px; margin-bottom: 8px;">
@@ -542,6 +555,37 @@ export function renderSettings(root, { rerender, updateTopbar }) {
         rerender();
       } else {
         showToast("Opened terminal to grant KMS permission. Enter your sudo password, then host again.", "success");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#settings-install-patched-sunshine-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api.installPatchedSunshine();
+      showToast("PowerShell opened to remove old Sunshine and install the forked build. Click Re-check when done.", "success");
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#settings-recheck-patched-sunshine-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.getDependencyStatus();
+      rerender();
+      if (store.depStatus?.sunshinePatchedAudio) {
+        showToast("Forked Sunshine detected! Per-app audio muting is ready.", "success");
+      } else {
+        showToast("Forked Sunshine not detected yet. Finish installing and click Re-check.");
       }
     } catch (err) {
       showToast(String(err), "error");

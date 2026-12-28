@@ -13,6 +13,8 @@ export function openSetupModal(initialStatus, onUpdated) {
 
   const render = (status) => {
     const needGamepad = Boolean(status.gamepadSupported) && !status.gamepadInstalled;
+    const isWin = status.platformId === "windows";
+    const needWinPatched = isWin && status.sunshineInstalled && !status.sunshinePatchedAudio;
     const isLinux =
       status.platformId && status.platformId !== "windows" && status.platformId !== "macos";
     const isNativeLinuxSunshine =
@@ -84,6 +86,18 @@ export function openSetupModal(initialStatus, onUpdated) {
           </div>
 
           ${
+            needWinPatched
+              ? `<div class="list-item">
+                   <div class="list-item-info">
+                     <span class="list-item-title">Per-App Audio Mute (Forked Sunshine)</span>
+                     <span class="list-item-sub">If you want specific app mute toggle to work in Photon, click Yes/Install to replace the older Sunshine with the forked version. Otherwise click Later to continue normally.</span>
+                   </div>
+                   <span class="badge">Optional</span>
+                 </div>`
+              : ""
+          }
+
+          ${
             showKmsRow
               ? `<div class="list-item">
                    <div class="list-item-info">
@@ -126,6 +140,11 @@ export function openSetupModal(initialStatus, onUpdated) {
             <button id="setup-close-btn" class="btn btn-secondary btn-sm" type="button">
               ${needsAction ? "Later" : "Done"}
             </button>
+            ${
+              needWinPatched
+                ? `<button id="setup-patched-sunshine-btn" class="btn btn-secondary btn-sm" type="button">Install Forked Sunshine</button>`
+                : ""
+            }
             ${
               needLinuxKms && !missingAny
                 ? `<button id="setup-kms-btn" class="btn btn-primary btn-sm" type="button">Grant in Terminal</button>`
@@ -176,6 +195,21 @@ export function openSetupModal(initialStatus, onUpdated) {
         }
       } catch (err) {
         showToast(String(err), "error");
+      }
+    });
+
+    backdrop.querySelector("#setup-patched-sunshine-btn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Launching…";
+      try {
+        await api.installPatchedSunshine();
+        showToast("PowerShell opened to uninstall old Sunshine and install the forked build. Click Re-check after.", "success");
+      } catch (err) {
+        showToast(String(err), "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Install Forked Sunshine";
       }
     });
 

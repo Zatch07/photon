@@ -107,6 +107,21 @@ pub fn apply_capture_exclusions(excluded_apps: &[String], macos_audio_mode: &str
     }
 }
 
+/// Resolves the top-level PID of the first excluded app on Windows so patched Sunshine
+/// can use WASAPI Process Loopback (`PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`).
+/// Always returns `None` on Linux and macOS.
+pub fn resolve_windows_excluded_pid(excluded_apps: &[String]) -> Option<u32> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_audio::find_excluded_root_pid(excluded_apps)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = excluded_apps;
+        None
+    }
+}
+
 /// Restores any app audio that Photon muted/rerouted for the Host session (safe to call anytime).
 pub fn restore_capture_exclusions() {
     #[cfg(target_os = "windows")]

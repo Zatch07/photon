@@ -56,6 +56,7 @@ pub fn render_sunshine_config(
     permissions: InputPermissions,
     streaming: &StreamingSettings,
     virtual_sink: Option<&str>,
+    excluded_audio_pid: Option<u32>,
     gamepad_mode: &str,
     linux_capture: Option<&str>,
     encoder: Option<&str>,
@@ -111,15 +112,23 @@ pub fn render_sunshine_config(
         lines.push(format!("{key} = {}", sink.trim()));
     }
 
+    if let Some(pid) = excluded_audio_pid.filter(|&p| p > 0) {
+        // Consumed by the Windows WASAPI Process Loopback Sunshine patch (`patches/sunshine/`).
+        // Stock Sunshine safely ignores unknown config keys.
+        lines.push(format!("excluded_audio_pid = {pid}"));
+    }
+
     lines.join("\n")
 }
 
 /// Writes `sunshine.conf` and returns `(config_path, local_api_credentials)`.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_sunshine_files(
     runtime_dir: &Path,
     permissions: InputPermissions,
     streaming: &StreamingSettings,
     virtual_sink: Option<&str>,
+    excluded_audio_pid: Option<u32>,
     gamepad_mode: &str,
     linux_capture: Option<&str>,
     encoder: Option<&str>,
@@ -140,6 +149,7 @@ pub fn prepare_sunshine_files(
         permissions,
         streaming,
         virtual_sink,
+        excluded_audio_pid,
         gamepad_mode,
         linux_capture,
         encoder,
@@ -546,6 +556,7 @@ mod tests {
             crate::models::InputPermissions::default(),
             &crate::models::StreamingSettings::default(),
             None,
+            Some(12345),
             "auto",
             Some("kms"),
             Some("vaapi"),
@@ -559,10 +570,12 @@ mod tests {
         assert!(kms.contains("capture = kms"));
         assert!(kms.contains("encoder = vaapi"));
         assert!(kms.contains("gamepad = auto"));
+        assert!(kms.contains("excluded_audio_pid = 12345"));
 
         let auto = super::render_sunshine_config(
             crate::models::InputPermissions::default(),
             &crate::models::StreamingSettings::default(),
+            None,
             None,
             "ds4",
             Some("auto"),
@@ -576,6 +589,7 @@ mod tests {
         );
         assert!(!auto.contains("capture ="));
         assert!(!auto.contains("encoder ="));
+        assert!(!auto.contains("excluded_audio_pid ="));
         assert!(auto.contains("gamepad = ds4"));
     }
 
