@@ -8,11 +8,9 @@
   Var /GLOBAL NeedSunshine
   Var /GLOBAL NeedMoonlight
   Var /GLOBAL NeedGamepad
-  Var /GLOBAL WantPatchedSunshine
   StrCpy $NeedSunshine "1"
   StrCpy $NeedMoonlight "1"
   StrCpy $NeedGamepad "1"
-  StrCpy $WantPatchedSunshine "0"
 
   IfFileExists "$PROGRAMFILES64\Sunshine\sunshine.exe" 0 +2
     StrCpy $NeedSunshine "0"
@@ -43,9 +41,43 @@
     IDYES photon_do_fork_install IDNO photon_check_other_deps
 
   photon_do_fork_install:
-  StrCpy $WantPatchedSunshine "1"
   StrCpy $NeedSunshine "0"
-  ExecWait 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$ErrorActionPreference=''Continue''; Write-Host ''Stopping any running Sunshine service...'' -ForegroundColor Cyan; Stop-Service SunshineService -Force -ErrorAction SilentlyContinue; sc.exe stop SunshineService | Out-Null; taskkill /F /IM sunshine.exe 2>$$null | Out-Null; $$roots=@(''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'',''HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'',''HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*''); $$found=Get-ItemProperty $$roots -ErrorAction SilentlyContinue | Where-Object { $$_.DisplayName -match ''^Sunshine'' }; foreach($$app in $$found){ Write-Host (''Uninstalling existing '' + $$app.DisplayName + ''...'') -ForegroundColor Yellow; $$u=$$app.UninstallString; if($$u -match ''\{[0-9A-Fa-f-]+\}''){ Start-Process msiexec.exe -ArgumentList (''/x '' + $$matches[0] + '' /qn /norestart'') -Wait } elseif($$u){ $$exe=$$u.Trim([char]34); if($$exe -match ''unins.*\.exe''){ Start-Process $$exe -ArgumentList ''/VERYSILENT /NORESTART'' -Wait } else { Start-Process cmd.exe -ArgumentList (''/c '' + $$u) -Wait } } }; $$url=''https://github.com/Zatch07/patched-Sunshine-for-windows/releases/download/photon-win-latest/Sunshine-Windows-installer.exe''; $$out=Join-Path $$env:TEMP ''Sunshine-Windows-installer.exe''; Write-Host ''Downloading forked Sunshine (WASAPI Process Loopback)...'' -ForegroundColor Cyan; try { Invoke-WebRequest -Uri $$url -OutFile $$out -UseBasicParsing; Write-Host ''Launching forked Sunshine installer...'' -ForegroundColor Green; Start-Process $$out -Wait } catch { Write-Host (''Could not download forked Sunshine yet: '' + $$_.Exception.Message) -ForegroundColor Red; Pause }"'
+  FileOpen $R0 "$TEMP\photon-install-forked-sunshine.ps1" w
+  FileWrite $R0 '$$ErrorActionPreference = "Continue"$\r$\n'
+  FileWrite $R0 'Write-Host "Stopping any running Sunshine service..." -ForegroundColor Cyan$\r$\n'
+  FileWrite $R0 'Stop-Service SunshineService -Force -ErrorAction SilentlyContinue$\r$\n'
+  FileWrite $R0 'sc.exe stop SunshineService | Out-Null$\r$\n'
+  FileWrite $R0 'taskkill /F /IM sunshine.exe 2>$$null | Out-Null$\r$\n'
+  FileWrite $R0 '$$roots = @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*")$\r$\n'
+  FileWrite $R0 '$$found = Get-ItemProperty $$roots -ErrorAction SilentlyContinue | Where-Object { $$_.DisplayName -match "^Sunshine" }$\r$\n'
+  FileWrite $R0 'foreach ($$app in $$found) {$\r$\n'
+  FileWrite $R0 '  Write-Host ("Uninstalling existing " + $$app.DisplayName + "...") -ForegroundColor Yellow$\r$\n'
+  FileWrite $R0 '  $$u = $$app.UninstallString$\r$\n'
+  FileWrite $R0 '  if ($$u -match "\{[0-9A-Fa-f-]+\}") {$\r$\n'
+  FileWrite $R0 '    Start-Process msiexec.exe -ArgumentList ("/x " + $$matches[0] + " /qn /norestart") -Wait$\r$\n'
+  FileWrite $R0 '  } elseif ($$u) {$\r$\n'
+  FileWrite $R0 '    $$exe = $$u.Trim([char]34)$\r$\n'
+  FileWrite $R0 '    if ($$exe -match "unins.*\.exe") {$\r$\n'
+  FileWrite $R0 '      Start-Process $$exe -ArgumentList "/VERYSILENT /NORESTART" -Wait$\r$\n'
+  FileWrite $R0 '    } else {$\r$\n'
+  FileWrite $R0 '      Start-Process cmd.exe -ArgumentList ("/c " + $$u) -Wait$\r$\n'
+  FileWrite $R0 '    }$\r$\n'
+  FileWrite $R0 '  }$\r$\n'
+  FileWrite $R0 '}$\r$\n'
+  FileWrite $R0 '$$url = "https://github.com/Zatch07/patched-Sunshine-for-windows/releases/download/photon-win-latest/Sunshine-Windows-installer.exe"$\r$\n'
+  FileWrite $R0 '$$out = Join-Path $$env:TEMP "Sunshine-Windows-installer.exe"$\r$\n'
+  FileWrite $R0 'Write-Host "Downloading forked Sunshine (WASAPI Process Loopback)..." -ForegroundColor Cyan$\r$\n'
+  FileWrite $R0 'try {$\r$\n'
+  FileWrite $R0 '  Invoke-WebRequest -Uri $$url -OutFile $$out -UseBasicParsing$\r$\n'
+  FileWrite $R0 '  Write-Host "Launching forked Sunshine installer..." -ForegroundColor Green$\r$\n'
+  FileWrite $R0 '  Start-Process $$out -Wait$\r$\n'
+  FileWrite $R0 '} catch {$\r$\n'
+  FileWrite $R0 '  Write-Host ("Could not download forked Sunshine: " + $$_.Exception.Message) -ForegroundColor Red$\r$\n'
+  FileWrite $R0 '  Pause$\r$\n'
+  FileWrite $R0 '}$\r$\n'
+  FileClose $R0
+  ExecWait 'powershell -NoProfile -ExecutionPolicy Bypass -File "$TEMP\photon-install-forked-sunshine.ps1"'
+  Delete "$TEMP\photon-install-forked-sunshine.ps1"
 
   photon_check_other_deps:
   StrCmp "$NeedSunshine$NeedMoonlight$NeedGamepad" "000" photon_deps_done
