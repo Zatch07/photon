@@ -253,3 +253,17 @@ index e42f7ea..0151638 100644
        default_latency_ms = device_period_to_ms(default_latency);
        continuous_audio = continuous;
        start_silence_pacer(sample_rate, frame_size);
+diff --git a/tests/integration/test_config_consistency.cpp b/tests/integration/test_config_consistency.cpp
+index 5051ec6..0466f85 100644
+--- a/tests/integration/test_config_consistency.cpp
++++ b/tests/integration/test_config_consistency.cpp
+@@ -369,7 +369,8 @@ TEST_F(ConfigConsistencyTest, AllConfigOptionsExistInAllFiles) {
+ 
+   // Options that are internal/special and shouldn't be in UI/docs
+   const std::set<std::string, std::less<>> internalOptions = {
+-    "flags"  // Internal config flags, not user-configurable
++    "flags",  // Internal config flags, not user-configurable
++    "excluded_audio_pid"  // Internal Photon option for Windows WASAPI Process Loopback
+   };
+ 
+   std::vector<std::string> missingFromFiles;
