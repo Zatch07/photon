@@ -336,6 +336,14 @@ export function renderSettings(root, { rerender, updateTopbar }) {
                             <button id="settings-recheck-blackhole-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
                           </div>`
                    }
+                   ${
+                     store.depStatus?.macosInputReady
+                       ? `<span class="badge badge-online" style="margin-left: 6px;">Mouse &amp; Keyboard ready</span>`
+                       : `<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;">
+                            <button id="settings-grant-mac-input-btn" class="btn btn-primary btn-sm" type="button">Grant Mouse &amp; Keyboard</button>
+                            <button id="settings-recheck-mac-input-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
+                          </div>`
+                   }
                    <details style="margin-top: 10px;">
                      <summary style="cursor: pointer; font-weight: 600;">One-Time macOS Setup (No Discord Echo + Mouse/Keyboard Control)</summary>
                      <div style="margin-top: 8px; font-size: 12px; line-height: 1.55;">
@@ -641,6 +649,42 @@ export function renderSettings(root, { rerender, updateTopbar }) {
       );
     } catch (err) {
       showToast(String(err), "error");
+    }
+  });
+
+  root.querySelector("#settings-grant-mac-input-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.requestMacosInputPermission();
+      rerender();
+      if (store.depStatus?.macosInputReady) {
+        showToast("Mouse & Keyboard permission is already granted!", "success");
+      } else {
+        showToast("Opened System Settings — toggle Photon ON, then quit (Cmd+Q) and reopen Photon.", "success");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#settings-recheck-mac-input-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.getDependencyStatus();
+      rerender();
+      if (store.depStatus?.macosInputReady) {
+        showToast("Mouse & Keyboard permission is ready!", "success");
+      } else {
+        showToast("Not granted yet. Toggle Photon ON under Device Control and Data Access / Accessibility, then quit (Cmd+Q) and reopen.");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
     }
   });
 

@@ -61,6 +61,7 @@ export const api = {
   installDependencies: () => invoke("install_dependencies"),
   grantSunshineKms: () => invoke("grant_sunshine_kms"),
   installBlackhole2ch: () => invoke("install_blackhole_2ch"),
+  requestMacosInputPermission: () => invoke("request_macos_input_permission"),
   installPatchedSunshine: () => invoke("install_patched_sunshine"),
   checkPortConflict: () => invoke("check_port_conflict"),
   stopConflictingSunshine: () => invoke("stop_conflicting_sunshine"),

@@ -936,6 +936,13 @@ pub fn install_blackhole_2ch() -> AppResult<DependencyStatus> {
     Ok(deps::check_dependencies())
 }
 
+/// On macOS, requests Post Event (mouse/keyboard) permission and opens the right System Settings pane.
+#[tauri::command]
+pub fn request_macos_input_permission() -> AppResult<DependencyStatus> {
+    let _ = deps::request_macos_input_permission()?;
+    Ok(deps::check_dependencies())
+}
+
 /// On Windows, opens PowerShell to uninstall any previous Sunshine and install the forked
 /// Sunshine build with `excluded_audio_pid` WASAPI Process Loopback support.
 #[tauri::command]

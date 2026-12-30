@@ -89,6 +89,7 @@ pub fn check_dependencies() -> DependencyStatus {
     let sunshine_kms_ready = check_sunshine_kms_cap(sunshine.as_deref());
     let blackhole_installed = check_blackhole_2ch_installed();
     let sunshine_patched_audio = check_sunshine_has_process_loopback(sunshine.as_deref());
+    let macos_input_ready = check_macos_input_permission();
     let (recommended_linux_capture, recommended_linux_capture_reason) =
         detect_recommended_linux_capture(sunshine.as_deref());
     let auto_install_supported = !install_command.is_empty();
@@ -105,6 +106,7 @@ pub fn check_dependencies() -> DependencyStatus {
         sunshine_kms_ready,
         blackhole_installed,
         sunshine_patched_audio,
+        macos_input_ready,
         recommended_linux_capture,
         recommended_linux_capture_reason,
         platform_id,
@@ -345,6 +347,47 @@ pub fn launch_patched_sunshine_installer() -> AppResult<()> {
     #[cfg(not(target_os = "windows"))]
     {
         Ok(())
+    }
+}
+
+/// Checks whether macOS has granted Post Event (mouse/keyboard injection) access to Photon.
+/// On macOS 27.2.1 this is **Device Control and Data Access**; on older macOS it is **Accessibility**.
+/// Always returns `true` on Windows/Linux.
+pub fn check_macos_input_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGPreflightPostEventAccess() -> bool;
+        }
+        unsafe { CGPreflightPostEventAccess() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Prompts macOS for Post Event (mouse/keyboard) access and opens the Privacy & Security pane
+/// (macOS 27.2.1 redirects `Privacy_Accessibility` to **Device Control and Data Access**).
+pub fn request_macos_input_permission() -> AppResult<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGRequestPostEventAccess() -> bool;
+        }
+        let granted = unsafe { CGRequestPostEventAccess() };
+        if !granted {
+            let _ = std::process::Command::new("open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                .spawn();
+        }
+        Ok(granted)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(true)
     }
 }
 

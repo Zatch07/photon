@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Photon uses audio input access so Sunshine can capture BlackHole 2ch for isolated stream audio without echoing Discord.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Photon captures system audio during remote streaming sessions hosted with Sunshine.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Photon captures your screen during remote streaming sessions hosted with Sunshine.</string>
+</dict>
+</plist>

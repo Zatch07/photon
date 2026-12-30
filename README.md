@@ -14,7 +14,7 @@
 
 </div>
 
-> **Beta (`v0.4.18`):** Tested and working on **Windows ↔ Windows**, **Windows ↔ CachyOS/Arch**, and **Windows ↔ macOS (Apple Silicon, host mode)**. Other OS combinations need testing — if you hit a bug or test on another distro, [open an issue](https://github.com/Zatch07/photon/issues) or send a PR.
+> **Beta (`v0.4.19`):** Tested and working on **Windows ↔ Windows**, **Windows ↔ CachyOS/Arch**, and **Windows ↔ macOS (Apple Silicon, host mode)**. Other OS combinations need testing — if you hit a bug or test on another distro, [open an issue](https://github.com/Zatch07/photon/issues) or send a PR.
 
 <!-- TODO: Replace with a 10-15s GIF or screenshot of Photon connecting & streaming -->
 <!-- ![Photon Demo](assets/demo.gif) -->
@@ -113,7 +113,7 @@ Download the latest release for your OS from [**GitHub Releases**](https://githu
 ## Known Bugs & Limitations
 
 <details>
-<summary><strong>Click to view current beta limitations (v0.4.18)</strong></summary>
+<summary><strong>Click to view current beta limitations (v0.4.19)</strong></summary>
 
 * **macOS (Host & Client):** Hosting works from Apple Silicon Macs (tested with Windows client, `hevc_videotoolbox`, direct P2P). Not Apple-notarized yet (see the macOS setup guide above for `xattr` and permissions), virtual gamepads aren't available on stock Homebrew Sunshine, and BlackHole 2ch stream isolation requires the one-time Multi-Output Device setup. macOS Client mode still needs testing.
 * **Linux ↔ Linux & Ubuntu/Debian:** Only Windows ↔ Windows and Windows ↔ CachyOS/Arch have been thoroughly tested.

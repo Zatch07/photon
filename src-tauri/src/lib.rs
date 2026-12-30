@@ -155,6 +155,7 @@ pub fn run() {
             commands::install_dependencies,
             commands::grant_sunshine_kms,
             commands::install_blackhole_2ch,
+            commands::request_macos_input_permission,
             commands::install_patched_sunshine,
             commands::check_port_conflict,
             commands::stop_conflicting_sunshine,

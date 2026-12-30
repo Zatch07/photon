@@ -324,6 +324,24 @@ export function renderDashboard(root, { navigate, rerender }) {
       `
       : "";
 
+  const macInputBanner =
+    isHost && isMacDep && dep && !dep.macosInputReady
+      ? `
+        <section class="card conflict-banner" role="alert">
+          <div class="conflict-banner-body">
+            <div class="conflict-banner-title">Mouse &amp; Keyboard Permission Needed on macOS</div>
+            <p class="conflict-banner-desc">
+              Click <strong>Grant Access</strong> to open <em>Device Control and Data Access</em> (macOS 27.2.1) / <em>Accessibility</em>, toggle Photon ON, then quit (<code>Cmd+Q</code>) and reopen.
+            </p>
+          </div>
+          <div class="conflict-banner-actions" style="display: flex; gap: 8px;">
+            <button id="dash-mac-input-recheck-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
+            <button id="dash-grant-mac-input-btn" class="btn btn-primary btn-sm" type="button">Grant Access</button>
+          </div>
+        </section>
+      `
+      : "";
+
   const anyLiveTunnel = sessions.some((s) => s.tunnelActive);
   const activeSessionBanner = hasAnySession
     ? `
@@ -593,6 +611,7 @@ export function renderDashboard(root, { navigate, rerender }) {
     ${pendingBanner}
     ${conflictBanner}
     ${kmsBanner}
+    ${macInputBanner}
     ${macBlackholeBanner}
     ${inputCheckMarkup({ mode: store.mode, session, sessions, maxHostSessions })}
     ${activeSessionBanner}
@@ -793,6 +812,42 @@ export function renderDashboard(root, { navigate, rerender }) {
     const text = input.value;
     input.value = "";
     await sendChatText(text);
+  });
+
+  root.querySelector("#dash-grant-mac-input-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.requestMacosInputPermission();
+      rerender();
+      if (store.depStatus?.macosInputReady) {
+        showToast("Mouse & Keyboard permission is already granted!", "success");
+      } else {
+        showToast("Opened System Settings — toggle Photon ON, then quit (Cmd+Q) and reopen Photon.", "success");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#dash-mac-input-recheck-btn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      store.depStatus = await api.getDependencyStatus();
+      rerender();
+      if (store.depStatus?.macosInputReady) {
+        showToast("Mouse & Keyboard permission is ready!", "success");
+      } else {
+        showToast("Not granted yet. Toggle Photon ON, then quit (Cmd+Q) and reopen Photon.");
+      }
+    } catch (err) {
+      showToast(String(err), "error");
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   root.querySelector("#dash-install-blackhole-btn")?.addEventListener("click", async (e) => {
