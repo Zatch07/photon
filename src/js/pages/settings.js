@@ -327,8 +327,7 @@ export function renderSettings(root, { rerender, updateTopbar }) {
                        <option value="blackhole" ${s.macosAudioMode === "blackhole" ? "selected" : ""}>BlackHole 2ch (Isolated — falls back to Normal if missing)</option>
                      </select>
                    </div>
-                   <strong>macOS note:</strong> Only uses <strong>BlackHole 2ch</strong> when installed and selected above — otherwise Photon uses the normal system audio channel.
-                   To isolate Discord with BlackHole 2ch, create a <em>Multi-Output Device</em> (Headphones + BlackHole 2ch, Drift Correction on BlackHole) as macOS Output, set Discord Output Device to your real headphones, and allow <strong>Microphone</strong> permission once.
+                   <strong>macOS note:</strong> Uses <strong>BlackHole 2ch</strong> only when installed and selected above — otherwise Photon falls back to the normal system audio channel.
                    ${
                      store.depStatus?.blackholeInstalled
                        ? `<span class="badge badge-online" style="margin-left: 6px;">BlackHole 2ch installed</span>`
@@ -337,6 +336,26 @@ export function renderSettings(root, { rerender, updateTopbar }) {
                             <button id="settings-recheck-blackhole-btn" class="btn btn-ghost btn-sm" type="button">Re-check</button>
                           </div>`
                    }
+                   <details style="margin-top: 10px;">
+                     <summary style="cursor: pointer; font-weight: 600;">One-Time macOS Setup (No Discord Echo + Mouse/Keyboard Control)</summary>
+                     <div style="margin-top: 8px; font-size: 12px; line-height: 1.55;">
+                       <div style="font-weight: 600; margin-bottom: 4px;">A. Stop Discord echo permanently (set once)</div>
+                       <ol style="margin: 0 0 10px 18px; padding: 0;">
+                         <li>Install <strong>BlackHole 2ch</strong> above (if not installed yet).</li>
+                         <li>Open <strong>Audio MIDI Setup</strong> → click <strong>+</strong> → <strong>Create Multi-Output Device</strong>. Check your <strong>Headphones</strong> first, then <strong>BlackHole 2ch</strong> (enable <em>Drift Correction</em> on BlackHole 2ch).</li>
+                         <li>Open <strong>System Settings → Sound → Output</strong> and pick that <strong>Multi-Output Device</strong> (so games/browser go to both your headphones and the stream).</li>
+                         <li>In <strong>Discord → Voice &amp; Video → Output Device</strong>, pick your <strong>real headphones</strong> directly — <em>never</em> <code>Default</code>, <code>Multi-Output Device</code>, or <code>BlackHole 2ch</code>.</li>
+                         <li>Set <strong>Host Audio Channel</strong> above to <strong>BlackHole 2ch</strong>. Allow <strong>Microphone</strong> permission once when macOS asks.</li>
+                       </ol>
+                       <div style="font-weight: 600; margin-bottom: 4px;">B. Allow screen capture, mouse clicks &amp; keyboard</div>
+                       <ol style="margin: 0 0 4px 18px; padding: 0;">
+                         <li>Open <strong>System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording</strong> (or <em>Screen Recording</em>). Add (<strong>+</strong>) both <code>/Applications/Photon.app</code> and <code>/opt/homebrew/bin/sunshine</code> (use <code>Cmd+Shift+G</code> to paste paths) and turn both <strong>ON</strong>.</li>
+                         <li>Open <strong>Privacy &amp; Security → Device Control and Data Access</strong> (<em>macOS 27.2.1</em>; called <strong>Accessibility</strong> on macOS 26 and earlier, or <strong>System &amp; App Protection Override</strong> on 27.3+). Add both <code>/Applications/Photon.app</code> and <code>/opt/homebrew/bin/sunshine</code> and turn both <strong>ON</strong>.</li>
+                         <li>If you just updated Photon, remove the old <strong>Photon</strong> entry with <strong>−</strong> first, then re-add it fresh.</li>
+                         <li><strong>Quit Photon completely (<code>Cmd+Q</code>)</strong> and reopen it so macOS applies permissions.</li>
+                       </ol>
+                     </div>
+                   </details>
                  </div>`
               : `<strong>Tip (Prevent Echo &amp; Missing Voice Audio):</strong>
                In Discord, Vesktop, TeamSpeak, or other voice/streaming apps, set the app's
@@ -345,6 +364,16 @@ export function renderSettings(root, { rerender, updateTopbar }) {
                while hosting, you still hear your friends clearly and they never hear themselves echoed back.`
         }
       </div>
+
+      ${
+        !isMac
+          ? `<div class="list-item-sub" style="margin: -4px 0 12px 0; font-size: 11.5px; line-height: 1.45;">
+               <strong>Connecting to a Mac?</strong> macOS needs <strong>BlackHole 2ch</strong> or a native
+               Core Audio Process Tap helper to mute a specific app (like Discord) for the stream.
+               Your friend can install BlackHole 2ch in their <strong>Settings → App Audio Muting</strong>.
+             </div>`
+          : ""
+      }
 
       <div class="form-row" style="margin-bottom: 10px;">
         <select id="audio-app-select" class="select" style="flex: 1;" ${availableToPick.length === 0 ? "disabled" : ""}>

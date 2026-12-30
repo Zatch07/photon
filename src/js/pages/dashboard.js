@@ -34,13 +34,6 @@ function latencyTier(ms) {
   return "high";
 }
 
-function isLikelyMacFriend(friend) {
-  if (!friend) return false;
-  if (friend.peerOs) return friend.peerOs === "macos";
-  const label = `${friend.remoteUsername || ""} ${friend.username || ""}`;
-  return /\bmac(book|mini|studio|pro)?\b/i.test(label);
-}
-
 function positionPillThumb(groupEl, instant = false) {
   if (!groupEl) return;
   const thumb = groupEl.querySelector(".pill-thumb");
@@ -531,15 +524,6 @@ export function renderDashboard(root, { navigate, rerender }) {
                   >
                     ${label}
                   </button>
-                  ${
-                    !isHost && isLikelyMacFriend(friend)
-                      ? `<div class="audio-tip-box" style="margin-top: 8px; margin-bottom: 0; font-size: 11.5px; line-height: 1.4;">
-                           <strong>macOS audio:</strong> macOS needs <strong>BlackHole 2ch</strong> or a native
-                           Core Audio Process Tap helper to mute a specific app (like Discord) for the stream.
-                           Ask your friend to install BlackHole 2ch in Settings → App Audio Muting.
-                         </div>`
-                      : ""
-                  }
                 </article>
               `;
             })
